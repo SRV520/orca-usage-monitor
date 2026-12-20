@@ -1,0 +1,135 @@
+import { assert, mockHost, mount, test } from 'orca/testing'
+import * as panel from './panel'
+import { DEFAULT_SETTINGS, type UsageSnapshot } from './protocol.ts'
+
+const NOW = Date.UTC(2026, 11, 18, 14, 22, 0)
+
+function makeSnapshot(neonInput: number, language: UsageSnapshot['settings']['language'] = 'auto'): UsageSnapshot {
+  return {
+    updatedAt: NOW,
+    quotasUpdatedAt: NOW,
+    quotasError: null,
+    customPricingError: null,
+    warnings: [],
+    settings: { ...DEFAULT_SETTINGS, language },
+    scanStats: {
+      antigravity: { filesScanned: 2, filesFromCache: 1, filesUpdated: 1, skippedLines: 0 },
+      codex: { filesScanned: 1, filesFromCache: 1, filesUpdated: 0, skippedLines: 0 },
+      claude: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 }
+    },
+    quotas: [
+      {
+        id: 'agy-gemini',
+        provider: 'antigravity',
+        label: 'Antigravity · Gemini',
+        shortLabel: 'AGY Gemini',
+        status: 'ok',
+        session: { usedPercent: 10, windowMinutes: 300, resetsAt: NOW + 3600_000, resetDescription: null },
+        weekly: { usedPercent: 31, windowMinutes: 10080, resetsAt: NOW + 86400_000, resetDescription: null },
+        updatedAt: NOW,
+        error: null
+      },
+      {
+        id: 'claude',
+        provider: 'claude',
+        label: 'Claude Code',
+        shortLabel: 'Claude Code',
+        status: 'disconnected',
+        session: null,
+        weekly: null,
+        updatedAt: NOW,
+        error: null
+      }
+    ],
+    dailyBuckets: [
+      {
+        date: '2026-12-18',
+        provider: 'antigravity',
+        quotaGroup: 'agy-gemini',
+        model: 'gemini-4-neon-high',
+        tokens: { input: neonInput, cacheRead: 10_000_000, cacheWrite: 0, output: 100_000, reasoning: 0, steps: 20 }
+      },
+      {
+        date: '2026-12-17',
+        provider: 'codex',
+        quotaGroup: 'codex',
+        model: 'gpt-6.3-astra',
+        tokens: { input: 500_000, cacheRead: 4_000_000, cacheWrite: 0, output: 20_000, reasoning: 5_000, steps: 15 }
+      }
+    ],
+    recentBuckets: []
+  }
+}
+
+test('renders all 5 sections in Russian when locale is ru-RU and handles filters/refresh', async () => {
+  let refreshes = 0
+  let currentSnap = makeSnapshot(1_000_000)
+
+  const host = mockHost({
+    requests: {
+      'usage.getSnapshot': () => currentSnap,
+      'usage.refresh': () => {
+        refreshes++
+        currentSnap = makeSnapshot(2_000_000)
+        return currentSnap
+      }
+    }
+  })
+
+  const view = await mount(panel, { host, locale: 'ru-RU' })
+  assert.ok(view.find({ text: 'Квоты и токены' }))
+  assert.ok(view.find({ text: 'Лимиты (квоты)' }))
+  assert.ok(view.find({ label: 'Сводка за период' }) || JSON.stringify(view.tree()).includes('Сводка за период'))
+  assert.ok(view.find({ text: 'По моделям' }))
+  assert.ok(view.find({ text: 'По дням' }))
+  assert.ok(view.find({ text: 'не подключён' }))
+  assert.ok(view.find({ text: 'AGY' }))
+  assert.ok(view.find({ text: 'CDX' }))
+
+  await view.press({ text: 'Codex' })
+  assert.equal(view.find({ text: 'AGY' }), null)
+  assert.ok(view.find({ text: 'CDX' }))
+
+  await view.press({ text: 'Все' })
+  await view.press({ text: 'Сегодня' })
+  assert.ok(view.find({ text: 'AGY' }))
+
+  await view.press({ text: 'Обновить' })
+  assert.equal(refreshes, 1)
+
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
+test('renders English automatically for non-Russian locale and honors explicit language setting', async () => {
+  const hostEn = mockHost({
+    requests: {
+      'usage.getSnapshot': () => makeSnapshot(1_000_000, 'auto'),
+      'usage.refresh': () => makeSnapshot(1_000_000, 'auto')
+    }
+  })
+  const viewEn = await mount(panel, { host: hostEn, locale: 'en-US' })
+  assert.ok(viewEn.find({ text: 'Usage & Quotas' }))
+  assert.ok(viewEn.find({ text: 'Limits (quotas)' }))
+  assert.ok(viewEn.find({ text: 'not connected' }))
+  assert.ok(viewEn.find({ text: 'By model' }))
+  assert.ok(viewEn.find({ text: 'By day' }))
+  assert.deepEqual(viewEn.errors, [])
+  assert.deepEqual(viewEn.warnings, [])
+  assert.deepEqual(viewEn.refusals, [])
+  await viewEn.unmount()
+
+  // Explicit override to Russian even on en-US host
+  const hostRuOverride = mockHost({
+    requests: {
+      'usage.getSnapshot': () => makeSnapshot(1_000_000, 'ru'),
+      'usage.refresh': () => makeSnapshot(1_000_000, 'ru')
+    }
+  })
+  const viewRu = await mount(panel, { host: hostRuOverride, locale: 'en-US' })
+  assert.ok(viewRu.find({ text: 'Квоты и токены' }))
+  assert.ok(viewRu.find({ text: 'не подключён' }))
+  await viewRu.unmount()
+})

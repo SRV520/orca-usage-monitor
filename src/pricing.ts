@@ -1,0 +1,364 @@
+// Таблица открытых API-тарифов ($ за 1M токенов) и пользовательских переопределений.
+// Без node:* импортов: используется и воркером, и панелью.
+import { MESSAGES, type UiLocale } from './i18n.ts'
+import type { ModelPricing, TokenTotals } from './protocol.ts'
+
+export interface PricingRule {
+  pattern: string
+  pricing: ModelPricing
+}
+
+export interface ParsedCustomPricing {
+  rules: PricingRule[]
+  error: string | null
+}
+
+export interface CostResult {
+  /** USD или null, если тариф для модели не задан. */
+  costUsd: number | null
+  /** true, если использован ориентировочный тариф (пометка `~`). */
+  estimated: boolean
+  /** true, если модель не найдена ни в пользовательских, ни во встроенных правилах. */
+  unknown: boolean
+}
+
+const BUILTIN_RULES: readonly PricingRule[] = [
+  // Gemini 4 (Global PayGo)
+  {
+    pattern: 'gemini-4-carbon*',
+    pricing: { input: 4.0, cacheRead: 0.2, cacheWrite: 4.0, output: 20.0, estimated: false }
+  },
+  {
+    pattern: 'gemini-pro-orchestrator-neon*',
+    pricing: { input: 3.0, cacheRead: 0.15, cacheWrite: 3.0, output: 15.0, estimated: false }
+  },
+  {
+    pattern: 'gemini-4-neon*',
+    pricing: { input: 3.0, cacheRead: 0.15, cacheWrite: 3.0, output: 15.0, estimated: false }
+  },
+  {
+    pattern: 'gemini-pro-orchestrator-carbon*',
+    pricing: { input: 4.0, cacheRead: 0.2, cacheWrite: 4.0, output: 20.0, estimated: true }
+  },
+  {
+    pattern: 'gemini-pro-orchestrator',
+    pricing: { input: 4.0, cacheRead: 0.2, cacheWrite: 4.0, output: 20.0, estimated: true }
+  },
+  {
+    pattern: 'gemini-4-hydrogen*',
+    pricing: { input: 1.5, cacheRead: 0.075, cacheWrite: 1.5, output: 7.5, estimated: false }
+  },
+  {
+    pattern: 'gemini-flash-worker-agy*',
+    pricing: { input: 1.5, cacheRead: 0.075, cacheWrite: 1.5, output: 7.5, estimated: true }
+  },
+  // Gemini 2.x / 3.x (оценочные ориентиры)
+  {
+    pattern: 'gemini-2.5-pro*',
+    pricing: { input: 1.25, cacheRead: 0.125, cacheWrite: 1.25, output: 10.0, estimated: true }
+  },
+  {
+    pattern: 'gemini-3*',
+    pricing: { input: 1.25, cacheRead: 0.125, cacheWrite: 1.25, output: 10.0, estimated: true }
+  },
+  {
+    pattern: 'gemini-2.5-flash*',
+    pricing: { input: 0.3, cacheRead: 0.03, cacheWrite: 0.3, output: 2.5, estimated: true }
+  },
+  {
+    pattern: 'gemini-2.0-flash*',
+    pricing: { input: 0.3, cacheRead: 0.03, cacheWrite: 0.3, output: 2.5, estimated: true }
+  },
+
+  // Claude (Anthropic). Для 5.x/5.5/fable — с пометкой `~` до подтверждения пользователем.
+  {
+    pattern: 'claude-opus-5*',
+    pricing: { input: 5.0, cacheRead: 0.5, cacheWrite: 6.25, output: 25.0, estimated: true }
+  },
+  {
+    pattern: 'claude-opus-4-9*',
+    pricing: { input: 5.0, cacheRead: 0.5, cacheWrite: 6.25, output: 25.0, estimated: false }
+  },
+  {
+    pattern: 'claude-opus-4-8*',
+    pricing: { input: 5.0, cacheRead: 0.5, cacheWrite: 6.25, output: 25.0, estimated: false }
+  },
+  {
+    pattern: 'claude-opus-4-7*',
+    pricing: { input: 5.0, cacheRead: 0.5, cacheWrite: 6.25, output: 25.0, estimated: false }
+  },
+  {
+    pattern: 'claude-opus-4-6*',
+    pricing: { input: 5.0, cacheRead: 0.5, cacheWrite: 6.25, output: 25.0, estimated: false }
+  },
+  {
+    pattern: 'claude-opus-4-5*',
+    pricing: { input: 5.0, cacheRead: 0.5, cacheWrite: 6.25, output: 25.0, estimated: false }
+  },
+  {
+    pattern: 'claude-opus-4*',
+    pricing: { input: 15.0, cacheRead: 1.5, cacheWrite: 18.75, output: 75.0, estimated: false }
+  },
+  {
+    pattern: 'claude-3-opus*',
+    pricing: { input: 15.0, cacheRead: 1.5, cacheWrite: 18.75, output: 75.0, estimated: false }
+  },
+  {
+    pattern: 'claude-sonnet-5*',
+    pricing: { input: 3.0, cacheRead: 0.3, cacheWrite: 3.75, output: 15.0, estimated: true }
+  },
+  {
+    pattern: 'claude-sonnet-4*',
+    pricing: { input: 3.0, cacheRead: 0.3, cacheWrite: 3.75, output: 15.0, estimated: false }
+  },
+  {
+    pattern: 'claude-3-7-sonnet*',
+    pricing: { input: 3.0, cacheRead: 0.3, cacheWrite: 3.75, output: 15.0, estimated: false }
+  },
+  {
+    pattern: 'claude-3-5-sonnet*',
+    pricing: { input: 3.0, cacheRead: 0.3, cacheWrite: 3.75, output: 15.0, estimated: false }
+  },
+  {
+    pattern: 'claude-haiku-5*',
+    pricing: { input: 1.0, cacheRead: 0.1, cacheWrite: 1.25, output: 5.0, estimated: true }
+  },
+  {
+    pattern: 'claude-fable-5*',
+    pricing: { input: 1.0, cacheRead: 0.1, cacheWrite: 1.25, output: 5.0, estimated: true }
+  },
+  {
+    pattern: 'claude-haiku-4*',
+    pricing: { input: 1.0, cacheRead: 0.1, cacheWrite: 1.25, output: 5.0, estimated: false }
+  },
+  {
+    pattern: 'claude-3-5-haiku*',
+    pricing: { input: 1.0, cacheRead: 0.1, cacheWrite: 1.25, output: 5.0, estimated: false }
+  },
+
+  // Codex / OpenAI (все ориентировочные — с явной пометкой `~`)
+  {
+    pattern: 'gpt-6.3-astra*',
+    pricing: { input: 2.5, cacheRead: 0.25, cacheWrite: 2.5, output: 12.0, estimated: true }
+  },
+  {
+    pattern: 'gpt-6.2-sol*',
+    pricing: { input: 2.5, cacheRead: 0.25, cacheWrite: 2.5, output: 10.0, estimated: true }
+  },
+  {
+    pattern: 'gpt-6.1-terra*',
+    pricing: { input: 2.0, cacheRead: 0.2, cacheWrite: 2.0, output: 8.0, estimated: true }
+  },
+  {
+    pattern: 'gpt-6-luna*',
+    pricing: { input: 0.5, cacheRead: 0.05, cacheWrite: 0.5, output: 2.0, estimated: true }
+  },
+  {
+    pattern: 'codex-auto-review*',
+    pricing: { input: 1.5, cacheRead: 0.15, cacheWrite: 1.5, output: 6.0, estimated: true }
+  },
+  {
+    pattern: 'codex-mini*',
+    pricing: { input: 1.5, cacheRead: 0.15, cacheWrite: 1.5, output: 6.0, estimated: true }
+  },
+  {
+    pattern: 'gpt-5-mini*',
+    pricing: { input: 0.4, cacheRead: 0.04, cacheWrite: 0.4, output: 1.6, estimated: true }
+  },
+  {
+    pattern: 'gpt-4o-mini*',
+    pricing: { input: 0.4, cacheRead: 0.04, cacheWrite: 0.4, output: 1.6, estimated: true }
+  },
+  {
+    pattern: 'o4-mini*',
+    pricing: { input: 0.4, cacheRead: 0.04, cacheWrite: 0.4, output: 1.6, estimated: true }
+  },
+  {
+    pattern: 'o3-mini*',
+    pricing: { input: 0.4, cacheRead: 0.04, cacheWrite: 0.4, output: 1.6, estimated: true }
+  },
+  {
+    pattern: 'gpt-5*',
+    pricing: { input: 2.0, cacheRead: 0.2, cacheWrite: 2.0, output: 8.0, estimated: true }
+  },
+  {
+    pattern: 'gpt-4.1*',
+    pricing: { input: 2.0, cacheRead: 0.2, cacheWrite: 2.0, output: 8.0, estimated: true }
+  },
+  {
+    pattern: 'gpt-4o*',
+    pricing: { input: 2.0, cacheRead: 0.2, cacheWrite: 2.0, output: 8.0, estimated: true }
+  },
+  {
+    pattern: 'o3*',
+    pricing: { input: 2.0, cacheRead: 0.2, cacheWrite: 2.0, output: 8.0, estimated: true }
+  },
+  {
+    pattern: 'o1*',
+    pricing: { input: 2.0, cacheRead: 0.2, cacheWrite: 2.0, output: 8.0, estimated: true }
+  }
+]
+
+function isValidRate(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0
+}
+
+function normalizePattern(raw: string): string {
+  return raw.trim().toLowerCase()
+}
+
+function matchRule(rules: readonly PricingRule[], modelLower: string): ModelPricing | null {
+  // Сначала точные совпадения
+  for (const rule of rules) {
+    if (!rule.pattern.endsWith('*') && rule.pattern === modelLower) {
+      return rule.pricing
+    }
+  }
+  // Затем префиксные правила — выигрывает самый длинный префикс
+  let bestPrefixLen = -1
+  let bestPricing: ModelPricing | null = null
+  for (const rule of rules) {
+    if (!rule.pattern.endsWith('*')) continue
+    const prefix = rule.pattern.slice(0, -1)
+    if (modelLower.startsWith(prefix) && prefix.length > bestPrefixLen) {
+      bestPrefixLen = prefix.length
+      bestPricing = rule.pricing
+    }
+  }
+  return bestPricing
+}
+
+export function parseCustomPricing(jsonText: string, locale: UiLocale = 'en'): ParsedCustomPricing {
+  const m = MESSAGES[locale]
+  const trimmed = jsonText.trim()
+  if (!trimmed) {
+    return { rules: [], error: null }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch (err) {
+    return {
+      rules: [],
+      error: `${m.jsonErrorPrefix} ${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      rules: [],
+      error: m.jsonMustBeObject
+    }
+  }
+
+  const rules: PricingRule[] = []
+  for (const [rawKey, rawVal] of Object.entries(parsed as Record<string, unknown>)) {
+    const pattern = normalizePattern(rawKey)
+    if (!pattern) {
+      return { rules: [], error: m.jsonEmptyKey }
+    }
+    if (!rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) {
+      return { rules: [], error: m.jsonEntryMustBeObject(rawKey) }
+    }
+    const obj = rawVal as Record<string, unknown>
+    if (!isValidRate(obj.input) || !isValidRate(obj.output)) {
+      return {
+        rules: [],
+        error: m.jsonInputOutputRequired(rawKey)
+      }
+    }
+    const cacheRead = obj.cacheRead === undefined ? 0 : obj.cacheRead
+    const cacheWrite = obj.cacheWrite === undefined ? obj.input : obj.cacheWrite
+    if (!isValidRate(cacheRead) || !isValidRate(cacheWrite)) {
+      return {
+        rules: [],
+        error: m.jsonCacheRatesInvalid(rawKey)
+      }
+    }
+    const estimated = typeof obj.estimated === 'boolean' ? obj.estimated : false
+    rules.push({
+      pattern,
+      pricing: {
+        input: obj.input,
+        cacheRead,
+        cacheWrite,
+        output: obj.output,
+        estimated
+      }
+    })
+  }
+  return { rules, error: null }
+}
+
+export function resolveModelPricing(
+  model: string,
+  customRules: readonly PricingRule[] = []
+): ModelPricing | null {
+  const modelLower = model.trim().toLowerCase()
+  if (!modelLower || modelLower === 'unknown' || modelLower === '<synthetic>') {
+    return null
+  }
+  if (customRules.length > 0) {
+    const customMatch = matchRule(customRules, modelLower)
+    if (customMatch) return customMatch
+  }
+  return matchRule(BUILTIN_RULES, modelLower)
+}
+
+export function calculateCost(tokens: TokenTotals, pricing: ModelPricing | null): CostResult {
+  if (!pricing) {
+    return { costUsd: null, estimated: false, unknown: true }
+  }
+  const usd =
+    (tokens.input * pricing.input +
+      tokens.cacheRead * pricing.cacheRead +
+      tokens.cacheWrite * pricing.cacheWrite +
+      tokens.output * pricing.output) /
+    1_000_000
+  return {
+    costUsd: usd,
+    estimated: pricing.estimated,
+    unknown: false
+  }
+}
+
+export function formatModelDisplayName(model: string, locale: UiLocale = 'en'): string {
+  const raw = model.trim()
+  if (!raw || raw === 'unknown') return MESSAGES[locale].unknownModel
+  const lower = raw.toLowerCase()
+
+  const exactMap: Record<string, string> = {
+    'gemini-pro-orchestrator-neon': 'Orchestrator Neon',
+    'gemini-pro-orchestrator': 'Orchestrator Carbon',
+    'gemini-pro-orchestrator-carbon': 'Orchestrator Carbon',
+    'gemini-flash-worker-agy': 'Gemini Flash Worker',
+    'codex-auto-review': 'Codex Auto Review'
+  }
+  if (exactMap[lower]) return exactMap[lower]
+
+  if (lower.startsWith('gemini-4-neon-')) {
+    return `Gemini 4 Neon (${raw.slice('gemini-4-neon-'.length)})`
+  }
+  if (lower.startsWith('gemini-4-carbon-')) {
+    return `Gemini 4 Carbon (${raw.slice('gemini-4-carbon-'.length)})`
+  }
+  if (lower.startsWith('gemini-4-hydrogen-')) {
+    return `Gemini 4 Hydrogen (${raw.slice('gemini-4-hydrogen-'.length)})`
+  }
+  if (lower.startsWith('claude-')) {
+    return raw
+      .split('-')
+      .map((part) => (part.length > 0 ? part[0].toUpperCase() + part.slice(1) : part))
+      .join(' ')
+  }
+  if (lower.startsWith('gpt-')) {
+    const rest = raw.slice(4)
+    return (
+      'GPT-' +
+      rest
+        .split('-')
+        .map((part) => (part.length > 0 ? part[0].toUpperCase() + part.slice(1) : part))
+        .join(' ')
+    )
+  }
+  return raw
+}

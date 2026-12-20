@@ -1,0 +1,275 @@
+// Bilingual dictionary (EN / RU) for panel UI and status bar.
+// Zero node:* imports: shared between worker and components panel.
+import type { PeriodKey, ProviderFilter } from './protocol.ts'
+
+export type UiLocale = 'en' | 'ru'
+export type LanguageSetting = 'auto' | UiLocale
+
+export interface UiMessages {
+  panelTitle: string
+  updatedLabel: string
+  readingLogs: string
+  waitingData: string
+  refresh: string
+  refreshing: string
+  periods: Record<PeriodKey, string>
+  providers: Record<ProviderFilter, string>
+  loadErrorTitle: string
+  quotasErrorTitle: string
+  pricingErrorTitle: string
+  scanningMessage: string
+  scanningSpinnerLabel: string
+  allProvidersDisabledTitle: string
+  allProvidersDisabledDesc: string
+  limitsHeading: string
+  noQuotasForFilter: string
+  notConnected: string
+  noData: string
+  errorLabel: string
+  window5h: string
+  windowWeek: string
+  leftLabel: string
+  resetLabel: string
+  resetSoon: string
+  weekBadge: string
+  fiveHourBadge: string
+  summaryTitle: string
+  totalTokens: string
+  stepsShort: string
+  apiCost: string
+  estimatedPricingHint: string
+  publicPricingHint: string
+  newInput: string
+  cacheWritePrefix: string
+  cacheRead: string
+  cachePercentSuffix: string
+  outputLabel: string
+  outputIncludesThinking: string
+  thinkingPart: (val: string) => string
+  equiv100Title: string
+  unpricedCalloutTitle: string
+  unpricedCalloutBody: (count: number, list: string, truncated: boolean) => string
+  unpricedLabel: string
+  unpricedTableShort: string
+  byModelHeading: string
+  noUsageTitle: string
+  noUsageDesc: string
+  modelInShort: string
+  modelCacheShort: string
+  modelOutShort: string
+  byDayHeading: string
+  tableLabel: string
+  colDate: string
+  colTokens: string
+  colCost: string
+  emptyTable: string
+  cachedQuotasPrefix: string
+  quotasFetchFailedPrefix: string
+  orcaCliUnavailable: string
+  scanFailedPrefix: string
+  statusBarDefault: string
+  statusBarTooltipTitle: string
+  statusBarTooltipToday: string
+  statusBarTooltipToggle: string
+  unknownModel: string
+  jsonErrorPrefix: string
+  jsonMustBeObject: string
+  jsonEmptyKey: string
+  jsonEntryMustBeObject: (key: string) => string
+  jsonInputOutputRequired: (key: string) => string
+  jsonCacheRatesInvalid: (key: string) => string
+}
+
+export const MESSAGES: Record<UiLocale, UiMessages> = {
+  en: {
+    panelTitle: 'Usage & Quotas',
+    updatedLabel: 'Updated',
+    readingLogs: 'Reading logs...',
+    waitingData: 'Waiting for data',
+    refresh: 'Refresh',
+    refreshing: 'Reading...',
+    periods: {
+      today: 'Today',
+      '7d': '7d',
+      quota_week: 'Quota week',
+      '30d': '30d',
+      all: 'All'
+    },
+    providers: {
+      all: 'All',
+      antigravity: 'Antigravity',
+      codex: 'Codex',
+      claude: 'Claude'
+    },
+    loadErrorTitle: 'Load error',
+    quotasErrorTitle: 'Quotas',
+    pricingErrorTitle: 'Pricing (customPricingJson)',
+    scanningMessage: 'Scanning local logs and fetching quotas...',
+    scanningSpinnerLabel: 'Loading data',
+    allProvidersDisabledTitle: 'Providers disabled',
+    allProvidersDisabledDesc:
+      'Enable Antigravity, Codex or Claude Code in the plugin settings.',
+    limitsHeading: 'Limits (quotas)',
+    noQuotasForFilter: 'No quota buckets for the selected filter.',
+    notConnected: 'not connected',
+    noData: 'no data',
+    errorLabel: 'error',
+    window5h: '5h',
+    windowWeek: 'Week',
+    leftLabel: 'left',
+    resetLabel: 'reset',
+    resetSoon: 'soon',
+    weekBadge: 'wk',
+    fiveHourBadge: '5h',
+    summaryTitle: 'Period summary',
+    totalTokens: 'Total tokens',
+    stepsShort: 'steps',
+    apiCost: 'API cost',
+    estimatedPricingHint: 'estimated rates (~)',
+    publicPricingHint: 'public API rates',
+    newInput: 'New input',
+    cacheWritePrefix: 'cache write',
+    cacheRead: 'Cache read',
+    cachePercentSuffix: 'cache',
+    outputLabel: 'Output',
+    outputIncludesThinking: ' (incl. thinking)',
+    thinkingPart: (val) => ` (thinking ${val})`,
+    equiv100Title: '100% weekly quota equivalent',
+    unpricedCalloutTitle: 'Some models have no rate',
+    unpricedCalloutBody: (count, list, truncated) =>
+      `Unpriced (${count}): ${list}${truncated ? '...' : ''}. You can add rates in customPricingJson.`,
+    unpricedLabel: 'unpriced',
+    unpricedTableShort: 'n/a',
+    byModelHeading: 'By model',
+    noUsageTitle: 'No usage for period',
+    noUsageDesc: 'Try selecting "30d" or "All".',
+    modelInShort: 'in',
+    modelCacheShort: 'cache',
+    modelOutShort: 'out',
+    byDayHeading: 'By day',
+    tableLabel: 'Usage by day',
+    colDate: 'Date',
+    colTokens: 'Tokens',
+    colCost: 'API $',
+    emptyTable: 'No entries for the selected period',
+    cachedQuotasPrefix: 'Showing cached quotas:',
+    quotasFetchFailedPrefix: 'Failed to fetch quotas:',
+    orcaCliUnavailable: 'Orca CLI unavailable',
+    scanFailedPrefix: 'Failed to scan logs:',
+    statusBarDefault: 'Quotas',
+    statusBarTooltipTitle: 'Usage & Quota Monitor',
+    statusBarTooltipToday: 'Today',
+    statusBarTooltipToggle: 'Click to toggle sidebar',
+    unknownModel: 'Unknown model',
+    jsonErrorPrefix: 'JSON error in customPricingJson:',
+    jsonMustBeObject:
+      'customPricingJson must be a JSON object like {"model*": {"input": ..., "output": ...}}.',
+    jsonEmptyKey: 'customPricingJson contains an empty model key.',
+    jsonEntryMustBeObject: (key) => `Pricing entry for "${key}" must be an object.`,
+    jsonInputOutputRequired: (key) =>
+      `Entry "${key}" requires non-negative numeric input and output fields.`,
+    jsonCacheRatesInvalid: (key) =>
+      `Entry "${key}" cacheRead and cacheWrite fields must be non-negative numbers.`
+  },
+  ru: {
+    panelTitle: 'Квоты и токены',
+    updatedLabel: 'Обновлено',
+    readingLogs: 'Чтение логов...',
+    waitingData: 'Ожидание данных',
+    refresh: 'Обновить',
+    refreshing: 'Читаю...',
+    periods: {
+      today: 'Сегодня',
+      '7d': '7д',
+      quota_week: 'Квотная неделя',
+      '30d': '30д',
+      all: 'Всё'
+    },
+    providers: {
+      all: 'Все',
+      antigravity: 'Antigravity',
+      codex: 'Codex',
+      claude: 'Claude'
+    },
+    loadErrorTitle: 'Ошибка загрузки',
+    quotasErrorTitle: 'Квоты',
+    pricingErrorTitle: 'Тарифы (customPricingJson)',
+    scanningMessage: 'Сканирую локальные логи и запрашиваю квоты...',
+    scanningSpinnerLabel: 'Загрузка данных',
+    allProvidersDisabledTitle: 'Провайдеры отключены',
+    allProvidersDisabledDesc:
+      'Включите Antigravity, Codex или Claude Code в настройках плагина Orca.',
+    limitsHeading: 'Лимиты (квоты)',
+    noQuotasForFilter: 'Нет корзин квот для выбранного фильтра.',
+    notConnected: 'не подключён',
+    noData: 'нет данных',
+    errorLabel: 'ошибка',
+    window5h: '5ч',
+    windowWeek: 'Нед',
+    leftLabel: 'ост.',
+    resetLabel: 'сброс',
+    resetSoon: 'скоро',
+    weekBadge: 'нед',
+    fiveHourBadge: '5ч',
+    summaryTitle: 'Сводка за период',
+    totalTokens: 'Всего токенов',
+    stepsShort: 'шаг.',
+    apiCost: 'API-стоимость',
+    estimatedPricingHint: 'оценочные прайсы (~)',
+    publicPricingHint: 'открытые тарифы',
+    newInput: 'Новый ввод',
+    cacheWritePrefix: 'зап. кеша',
+    cacheRead: 'Кеш (чтение)',
+    cachePercentSuffix: 'кеша',
+    outputLabel: 'Вывод',
+    outputIncludesThinking: ' (вкл. thinking)',
+    thinkingPart: (val) => ` (из них think ${val})`,
+    equiv100Title: 'Эквивалент 100% недельной квоты',
+    unpricedCalloutTitle: 'Часть моделей без тарифа',
+    unpricedCalloutBody: (count, list, truncated) =>
+      `Без оценки (${count}): ${list}${truncated ? '...' : ''}. Можно задать в настройке customPricingJson.`,
+    unpricedLabel: 'тариф не задан',
+    unpricedTableShort: 'н/д',
+    byModelHeading: 'По моделям',
+    noUsageTitle: 'Нет расхода за период',
+    noUsageDesc: 'Попробуйте выбрать «30д» или «Всё».',
+    modelInShort: 'вв',
+    modelCacheShort: 'кеш',
+    modelOutShort: 'выв',
+    byDayHeading: 'По дням',
+    tableLabel: 'Расход по дням',
+    colDate: 'Дата',
+    colTokens: 'Токены',
+    colCost: 'API $',
+    emptyTable: 'За выбранный период записей нет',
+    cachedQuotasPrefix: 'Показаны кэшированные квоты:',
+    quotasFetchFailedPrefix: 'Не удалось получить квоты:',
+    orcaCliUnavailable: 'orca CLI недоступен',
+    scanFailedPrefix: 'Ошибка сканирования логов:',
+    statusBarDefault: 'Квоты',
+    statusBarTooltipTitle: 'Монитор квот и токенов',
+    statusBarTooltipToday: 'Сегодня',
+    statusBarTooltipToggle: 'Нажмите, чтобы показать или скрыть панель',
+    unknownModel: 'Неизвестная модель',
+    jsonErrorPrefix: 'Ошибка JSON в customPricingJson:',
+    jsonMustBeObject:
+      'customPricingJson должен быть JSON-объектом вида {"model*": {"input": ..., "output": ...}}.',
+    jsonEmptyKey: 'В customPricingJson найден пустой ключ модели.',
+    jsonEntryMustBeObject: (key) => `Тариф для "${key}" должен быть объектом.`,
+    jsonInputOutputRequired: (key) =>
+      `Для "${key}" нужны неотрицательные числовые поля input и output.`,
+    jsonCacheRatesInvalid: (key) =>
+      `Для "${key}" поля cacheRead и cacheWrite должны быть неотрицательными числами.`
+  }
+}
+
+export function resolveLocale(
+  setting: LanguageSetting | undefined,
+  envLocale?: string
+): UiLocale {
+  if (setting === 'ru' || setting === 'en') return setting
+  if (typeof envLocale === 'string' && envLocale.trim().toLowerCase().startsWith('ru')) {
+    return 'ru'
+  }
+  return 'en'
+}

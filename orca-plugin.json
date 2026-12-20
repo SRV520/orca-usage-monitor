@@ -1,0 +1,159 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "usage-monitor",
+  "name": "Usage & Quota Monitor",
+  "version": "0.1.0",
+  "description": "Local-only sidebar panel and status bar pill showing live 5h/weekly quotas, token breakdown, and estimated API cost for Antigravity, Codex, and Claude Code. Zero network calls.",
+  "author": {
+    "name": "SRV520",
+    "url": "https://github.com/SRV520"
+  },
+  "repository": "https://github.com/SRV520/orca-usage-monitor",
+  "homepage": "https://github.com/SRV520/orca-usage-monitor#readme",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Usage & Quota Monitor for Orca showing live 5-hour and weekly quota limits, token breakdown, and estimated API cost across Antigravity, Codex, and Claude Code."
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshot-dark.png",
+      "alt": "Dark theme preview of Orca with the Usage & Quotas sidebar panel showing quota bars, period summary, model costs, daily table, and status bar pill.",
+      "caption": "Dark theme sidebar panel and live status bar indicator",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/screenshot-light.png",
+      "alt": "Light theme preview of Orca with the Usage & Quotas sidebar panel showing bilingual RU/EN support, quota limits, model breakdown, and daily usage.",
+      "caption": "Light theme with automatic EN / RU localization",
+      "theme": "light"
+    }
+  ],
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "usage",
+        "title": "Usage & Quotas",
+        "icon": "gauge",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "toggle-sidebar",
+        "title": "Usage & Quota Monitor: Toggle Right Sidebar",
+        "when": "global",
+        "action": "sidebar.right.toggle"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "quota-pill",
+        "text": "Quotas",
+        "icon": "gauge",
+        "tone": "neutral",
+        "tooltip": "Usage & Quota Monitor — Toggle sidebar",
+        "command": "toggle-sidebar"
+      }
+    ],
+    "settings": [
+      {
+        "key": "language",
+        "title": "Interface language",
+        "description": "Auto follows Orca's UI locale (Russian for ru-*, English otherwise).",
+        "type": "string",
+        "default": "auto",
+        "enum": ["auto", "en", "ru"],
+        "enumLabels": ["Auto (follow Orca)", "English", "Русский"]
+      },
+      {
+        "key": "showStatusBar",
+        "title": "Show status bar indicator",
+        "description": "Display a compact live quota summary in Orca's bottom status bar.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showAntigravity",
+        "title": "Show Antigravity",
+        "description": "Include Antigravity (Gemini and Claude/GPT) token usage and quota buckets.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showCodex",
+        "title": "Show Codex",
+        "description": "Include Codex (OpenAI) token usage and quota limits.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "showClaude",
+        "title": "Show Claude Code",
+        "description": "Include Claude Code (Anthropic) token usage and quota limits.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "includeStandaloneAntigravity",
+        "title": "Include standalone Antigravity IDE logs",
+        "description": "Also scan ~/.gemini/antigravity/brain and deduplicate against Orca agy-sessions by conversation ID.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "scanWsl",
+        "title": "Scan running WSL distributions (Windows)",
+        "description": "Read ~/.codex, ~/.claude, and ~/.gemini/antigravity logs from currently running WSL distros without starting stopped VMs.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "quotaRefreshMinutes",
+        "title": "Quota auto-refresh interval (minutes)",
+        "description": "How often to poll local `orca account list --json`. Set to 0 for manual refresh only.",
+        "type": "integer",
+        "default": 10,
+        "minimum": 0,
+        "maximum": 1440
+      },
+      {
+        "key": "customPricingJson",
+        "title": "Custom pricing overrides (JSON)",
+        "description": "JSON object of {\"model-prefix*\": {\"input\": 3, \"cacheRead\": 0.15, \"cacheWrite\": 3, \"output\": 15, \"estimated\": false}} ($ per 1M tokens). Takes precedence over built-in rates.",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "maxLength": 10000,
+        "placeholder": "{\"gpt-6.3-astra*\": {\"input\": 8, \"cacheRead\": 0.4, \"cacheWrite\": 8, \"output\": 40, \"estimated\": false}}"
+      },
+      {
+        "key": "extraLogFolders",
+        "title": "Extra log folders",
+        "description": "Optional additional folders (one per line) to scan for Antigravity, Codex, or Claude Code JSONL transcripts. Supports ~/ expansion.",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "maxLength": 4000,
+        "placeholder": "~/backup/.codex/sessions"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}

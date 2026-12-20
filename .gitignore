@@ -1,0 +1,8 @@
+node_modules/
+.orca/
+dist/
+_raw/
+.env*
+.DS_Store
+Thumbs.db
+*.log
