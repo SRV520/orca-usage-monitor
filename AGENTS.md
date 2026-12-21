@@ -1,14 +1,15 @@
 # AGENTS.md — `orca-usage-monitor`
 
-Local-only Orca plugin (`trusted-worker` + native `"ui": "components"` panel + optional status bar pill) that tracks live 5-hour and weekly quotas, token breakdowns, and estimated API cost across **Antigravity**, **Codex**, and **Claude Code**.
+Local-only Orca plugin (`trusted-worker` + native `"ui": "components"` panel + optional status bar pill) that tracks live 5-hour and weekly quotas, token breakdowns, and API cost across **Antigravity**, **Codex**, and **Claude Code**.
 
 ## Architecture
 - `orca-plugin.json` — manifest v2 (`id: "usage-monitor"`, no `publisher`, `engines.orca: ">=1.4.248"`).
 - `src/protocol.ts` — shared panel ↔ worker contract and data types (zero `node:*` imports).
 - `src/i18n.ts` — EN / RU dictionary with automatic detection from Orca `env.locale`.
-- `src/pricing.ts` — built-in open API rate table (`estimated` marked with `~`) + `customPricingJson` override support.
+- `src/pricing.ts` — built-in official public API rate table (`estimated: false` on all built-in entries; `~` only when a user marks `estimated: true` in `customPricingJson`), effort-level splitting, and `codex-auto-review` exemption.
 - `src/parsers.ts` — line-by-line JSONL parsers for Antigravity, Codex (subtracts `cached_input_tokens`, deduplicates `token_count`, handles forked rollouts), and Claude Code (cross-file deduplication by `message.id`).
-- `src/aggregator.ts` / `src/format.ts` — period aggregation (`today`, `7d`, `quota_week`, `30d`, `all`), cache share, 100% weekly quota equivalent, and formatting.
+- `src/aggregator.ts` / `src/format.ts` — period aggregation (`today`, `7d`, `quota_week`, `30d`, `all`), effort-level grouping, cache share, 100% weekly quota equivalent (excluding `codex-auto-review`), daily budget progress, and formatting.
+- `src/export.ts` — pure CSV (UTF-8 BOM) and Markdown report generators saved via Orca `files.saveAs`.
 - `src/scanner.ts` — cross-platform log discovery (Windows, running WSL distros without booting stopped VMs, macOS, Linux, standalone Antigravity IDE, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_CONFIG_HOME`, `extraLogFolders`) with sharded incremental cache in `orca.storage`.
 - `src/quotas.ts` — local `orca account list --json` reader that strips all account identifiers (`email`, `accountId`, `providerAccountId`, `subject`).
 - `src/worker.ts` — Node worker handling panel requests, auto-refresh timer, settings changes, and `statusBar.update`.

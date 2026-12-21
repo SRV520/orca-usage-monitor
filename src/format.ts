@@ -46,6 +46,11 @@ export function formatUsd(
   return `${prefix}${amount.toFixed(2)}`
 }
 
+export function formatBudgetTarget(usd: number): string {
+  if (!Number.isFinite(usd) || usd <= 0) return '$0'
+  return Number.isInteger(usd) ? `$${usd}` : `$${usd.toFixed(2)}`
+}
+
 export function formatPercent(value: number, decimals = 0): string {
   if (!Number.isFinite(value)) return '0%'
   const clamped = Math.max(0, Math.min(100, value))

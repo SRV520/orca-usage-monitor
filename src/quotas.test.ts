@@ -1,5 +1,6 @@
 import { assert, describe, test } from 'orca/testing'
 import { buildUsageView } from './aggregator.ts'
+import { buildCsvExport, buildMarkdownExport } from './export.ts'
 import { DEFAULT_SETTINGS, type UsageSnapshot } from './protocol.ts'
 import { parseAccountListJson } from './quotas.ts'
 
@@ -150,5 +151,133 @@ describe('buildUsageView', () => {
     const agyOnly = buildUsageView(snapshot, '7d', 'antigravity', now)
     assert.equal(agyOnly.models.length, 1)
     assert.equal(agyOnly.summary.hasUnpriced, false)
+  })
+
+  test('excludes codex-auto-review from quota equivalent, groups efforts, computes daily budget and exports CSV/MD', () => {
+    const now = Date.UTC(2026, 11, 18, 14, 0, 0)
+    const dayMs = 24 * 60 * 60 * 1000
+    const snapshot: UsageSnapshot = {
+      updatedAt: now,
+      quotasUpdatedAt: now,
+      quotasError: null,
+      customPricingError: null,
+      warnings: [],
+      settings: { ...DEFAULT_SETTINGS, dailyBudgetUsd: 10 },
+      scanStats: {
+        antigravity: { filesScanned: 2, filesFromCache: 0, filesUpdated: 2, skippedLines: 0 },
+        codex: { filesScanned: 1, filesFromCache: 0, filesUpdated: 1, skippedLines: 0 },
+        claude: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 }
+      },
+      quotas: [
+        {
+          id: 'codex',
+          provider: 'codex',
+          label: 'Codex',
+          shortLabel: 'Codex',
+          status: 'ok',
+          session: { usedPercent: 10, windowMinutes: 300, resetsAt: now + 3600_000, resetDescription: null },
+          weekly: { usedPercent: 50, windowMinutes: 10080, resetsAt: now + 3 * dayMs, resetDescription: null },
+          updatedAt: now,
+          error: null
+        }
+      ],
+      dailyBuckets: [
+        {
+          date: '2026-12-18',
+          provider: 'antigravity',
+          quotaGroup: 'agy-gemini',
+          model: 'gemini-4-neon-high',
+          tokens: { input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, steps: 5 }
+        },
+        {
+          date: '2026-12-18',
+          provider: 'antigravity',
+          quotaGroup: 'agy-gemini',
+          model: 'gemini-4-neon-medium',
+          tokens: { input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, steps: 4 }
+        },
+        {
+          date: '2026-12-18',
+          provider: 'codex',
+          quotaGroup: 'codex',
+          model: 'gpt-6.2-sol',
+          tokens: { input: 2_000_000, cacheRead: 0, cacheWrite: 0, output: 200_000, reasoning: 0, steps: 10 }
+        },
+        {
+          date: '2026-12-18',
+          provider: 'codex',
+          quotaGroup: 'codex',
+          model: 'codex-auto-review',
+          tokens: { input: 5_000_000, cacheRead: 0, cacheWrite: 0, output: 500_000, reasoning: 0, steps: 30 }
+        },
+        {
+          date: '2026-12-17',
+          provider: 'antigravity',
+          quotaGroup: 'agy-gemini',
+          model: 'gemini-helium-medium',
+          tokens: { input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 100_000, reasoning: 0, steps: 3 }
+        }
+      ],
+      recentBuckets: [
+        {
+          epochMin: Math.floor((now - 3600_000) / 60_000),
+          date: '2026-12-18',
+          provider: 'codex',
+          quotaGroup: 'codex',
+          model: 'gpt-6.2-sol',
+          tokens: { input: 2_000_000, cacheRead: 0, cacheWrite: 0, output: 200_000, reasoning: 0, steps: 10 }
+        },
+        {
+          epochMin: Math.floor((now - 3600_000) / 60_000),
+          date: '2026-12-18',
+          provider: 'codex',
+          quotaGroup: 'codex',
+          model: 'codex-auto-review',
+          tokens: { input: 5_000_000, cacheRead: 0, cacheWrite: 0, output: 500_000, reasoning: 0, steps: 30 }
+        }
+      ]
+    }
+
+    const grouped = buildUsageView(snapshot, '7d', 'all', now, 'en', { groupModels: true })
+    assert.equal(grouped.hasGroupingCandidates, true)
+
+    const neon = grouped.models.find((m) => m.model === 'gemini-4-neon')!
+    assert.ok(neon)
+    assert.equal(neon.displayName, 'Gemini 4 Neon')
+    assert.deepEqual(neon.efforts, ['high', 'medium'])
+    assert.equal(neon.tokens.input, 2_000_000)
+    assert.equal(neon.costUsd?.toFixed(2), '6.00')
+
+    const review = grouped.models.find((m) => m.model === 'codex-auto-review')!
+    assert.ok(review)
+    assert.equal(review.costUsd, 0)
+
+    // Codex quota equivalent must ignore codex-auto-review tokens (2.2M * 2 = 4.4M, not 7.7M * 2)
+    assert.equal(grouped.quotaEquivalents.length, 1)
+    assert.equal(grouped.quotaEquivalents[0].weekTokens, 2_200_000)
+    assert.equal(grouped.quotaEquivalents[0].equiv100Tokens, 4_400_000)
+    // gpt-6.2-sol: 2M*$2 + 0.2M*$10 = $6.00 -> 100% = $12.00
+    assert.equal(grouped.quotaEquivalents[0].equiv100CostUsd?.toFixed(2), '12.00')
+
+    // Daily budget: today = $6.00 (neon) + $6.00 (sol) + $0.00 (auto-review) = $12.00 vs $10 => 120%, danger
+    assert.ok(grouped.budget)
+    assert.equal(grouped.budget.todayCostUsd.toFixed(2), '12.00')
+    assert.equal(Math.round(grouped.budget.todayPercent), 120)
+    assert.equal(grouped.budget.tone, 'danger')
+    assert.equal(grouped.budget.periodActiveDays, 2)
+    assert.equal(grouped.budget.daysOverBudget, 1)
+
+    const csv = buildCsvExport(grouped, snapshot, 'en')
+    assert.equal(csv.filename, 'usage-7d-2026-12-18.csv')
+    assert.ok(csv.content.startsWith('\uFEFFsection,date,'))
+    assert.ok(csv.content.includes('daily,2026-12-18'))
+    assert.ok(csv.content.includes('model,,antigravity,agy-gemini,gemini-4-neon,high medium'))
+    assert.ok(csv.content.includes('summary,,all'))
+
+    const md = buildMarkdownExport(grouped, snapshot, 'ru')
+    assert.equal(md.filename, 'usage-7d-2026-12-18.md')
+    assert.ok(md.content.includes('Дневной бюджет (сегодня)'))
+    assert.ok(md.content.includes('Gemini 4 Neon (high · medium)'))
+    assert.ok(md.content.includes('Gemini Helium (medium)'))
   })
 })

@@ -50,6 +50,13 @@ function makeSnapshot(neonInput: number, language: UsageSnapshot['settings']['la
         tokens: { input: neonInput, cacheRead: 10_000_000, cacheWrite: 0, output: 100_000, reasoning: 0, steps: 20 }
       },
       {
+        date: '2026-12-18',
+        provider: 'antigravity',
+        quotaGroup: 'agy-gemini',
+        model: 'gemini-4-neon-medium',
+        tokens: { input: 500_000, cacheRead: 2_000_000, cacheWrite: 0, output: 50_000, reasoning: 0, steps: 8 }
+      },
+      {
         date: '2026-12-17',
         provider: 'codex',
         quotaGroup: 'codex',
@@ -96,6 +103,45 @@ test('renders all 5 sections in Russian when locale is ru-RU and handles filters
 
   await view.press({ text: 'Обновить' })
   assert.equal(refreshes, 1)
+
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
+test('toggles effort grouping, displays daily budget, and exports CSV/MD via files.saveAs', async () => {
+  const snap = makeSnapshot(1_000_000, 'ru')
+  snap.settings = { ...snap.settings, dailyBudgetUsd: 10 }
+
+  const host = mockHost({
+    requests: {
+      'usage.getSnapshot': () => snap,
+      'usage.refresh': () => snap
+    },
+    results: {
+      'files.saveAs': { status: 'saved' }
+    }
+  })
+
+  const view = await mount(panel, { host, locale: 'ru-RU' })
+  // Grouped by default: single card for Gemini 4 Neon with high · medium
+  assert.ok(view.find({ text: 'Gemini 4 Neon' }))
+  assert.ok(view.find({ text: 'high · medium' }))
+  assert.ok(view.find({ text: 'Дневной бюджет (сегодня)' }))
+
+  await view.press({ text: 'По уровням' })
+  assert.ok(view.find({ text: 'Gemini 4 Neon (high)' }))
+  assert.ok(view.find({ text: 'Gemini 4 Neon (medium)' }))
+  await view.press({ text: 'Свернуть уровни' })
+  assert.ok(view.find({ text: 'Gemini 4 Neon' }))
+
+  await view.press({ text: 'CSV' })
+  await view.press({ text: 'MD' })
+  const saves = host.callsOf('files.saveAs') as Array<{ suggestedName?: string; mimeType?: string; data?: string }>
+  assert.equal(saves.length, 2)
+  assert.ok(saves[0].suggestedName?.endsWith('.csv'))
+  assert.ok(saves[1].suggestedName?.endsWith('.md'))
 
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])

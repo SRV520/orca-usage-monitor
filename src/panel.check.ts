@@ -80,6 +80,20 @@ const LOADED_EN: UsageSnapshot = {
       date: '2026-12-18',
       provider: 'antigravity',
       quotaGroup: 'agy-gemini',
+      model: 'gemini-4-neon-medium',
+      tokens: { input: 220_000, cacheRead: 3_100_000, cacheWrite: 0, output: 28_000, reasoning: 0, steps: 18 }
+    },
+    {
+      date: '2026-12-18',
+      provider: 'antigravity',
+      quotaGroup: 'agy-gemini',
+      model: 'gemini-helium-medium',
+      tokens: { input: 180_000, cacheRead: 1_900_000, cacheWrite: 0, output: 24_000, reasoning: 0, steps: 15 }
+    },
+    {
+      date: '2026-12-18',
+      provider: 'antigravity',
+      quotaGroup: 'agy-gemini',
       model: 'gemini-flash-worker-agy',
       tokens: { input: 480_000, cacheRead: 6_200_000, cacheWrite: 0, output: 94_000, reasoning: 0, steps: 42 }
     },
@@ -120,7 +134,7 @@ const LOADED_EN: UsageSnapshot = {
 
 const LOADED_RU: UsageSnapshot = {
   ...LOADED_EN,
-  settings: { ...DEFAULT_SETTINGS, language: 'ru' }
+  settings: { ...DEFAULT_SETTINGS, language: 'ru', dailyBudgetUsd: 25 }
 }
 
 const EMPTY_SNAPSHOT: UsageSnapshot = {

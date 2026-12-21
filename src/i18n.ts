@@ -52,6 +52,17 @@ export interface UiMessages {
   unpricedLabel: string
   unpricedTableShort: string
   byModelHeading: string
+  expandEfforts: string
+  groupEfforts: string
+  dailyBudgetTodayLabel: string
+  dailyBudgetAvgLabel: (avg: string) => string
+  dailyBudgetDaysOver: (over: number, total: number) => string
+  statusBarTooltipBudget: string
+  exportCsv: string
+  exportMd: string
+  exportCsvTooltip: string
+  exportMdTooltip: string
+  exportErrorTitle: string
   noUsageTitle: string
   noUsageDesc: string
   modelInShort: string
@@ -141,6 +152,17 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
     unpricedLabel: 'unpriced',
     unpricedTableShort: 'n/a',
     byModelHeading: 'By model',
+    expandEfforts: 'By level',
+    groupEfforts: 'Group levels',
+    dailyBudgetTodayLabel: 'Daily budget (today)',
+    dailyBudgetAvgLabel: (avg) => `Avg/day: ${avg}`,
+    dailyBudgetDaysOver: (over, total) => `over ${over}/${total}d`,
+    statusBarTooltipBudget: 'Daily budget',
+    exportCsv: 'CSV',
+    exportMd: 'MD',
+    exportCsvTooltip: 'Export period report as CSV',
+    exportMdTooltip: 'Export period report as Markdown',
+    exportErrorTitle: 'Export error',
     noUsageTitle: 'No usage for period',
     noUsageDesc: 'Try selecting "30d" or "All".',
     modelInShort: 'in',
@@ -231,6 +253,17 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
     unpricedLabel: 'тариф не задан',
     unpricedTableShort: 'н/д',
     byModelHeading: 'По моделям',
+    expandEfforts: 'По уровням',
+    groupEfforts: 'Свернуть уровни',
+    dailyBudgetTodayLabel: 'Дневной бюджет (сегодня)',
+    dailyBudgetAvgLabel: (avg) => `Средн./день: ${avg}`,
+    dailyBudgetDaysOver: (over, total) => `превышен ${over}/${total} дн.`,
+    statusBarTooltipBudget: 'Дневной бюджет',
+    exportCsv: 'CSV',
+    exportMd: 'MD',
+    exportCsvTooltip: 'Сохранить отчёт за период в CSV',
+    exportMdTooltip: 'Сохранить отчёт за период в Markdown',
+    exportErrorTitle: 'Ошибка экспорта',
     noUsageTitle: 'Нет расхода за период',
     noUsageDesc: 'Попробуйте выбрать «30д» или «Всё».',
     modelInShort: 'вв',

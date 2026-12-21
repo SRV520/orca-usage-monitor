@@ -260,17 +260,42 @@ export function classifyExtraFolder(
     return { target: 'claude', resolved: projectsSub }
   }
 
+  const base = path.basename(lower)
+  const parent = path.basename(path.dirname(lower))
+
+  if (base === 'agy-sessions' || parent === 'agy-sessions') {
+    return { target: 'antigravity', resolved: expanded }
+  }
+  if (
+    base === '.codex' ||
+    base === 'codex' ||
+    (base === 'sessions' && parent.includes('codex')) ||
+    hasJsonlMatching(expanded, (n) => n.startsWith('rollout-'))
+  ) {
+    return { target: 'codex', resolved: expanded }
+  }
+  if (
+    base === '.claude' ||
+    base === 'claude' ||
+    (base === 'projects' && parent.includes('claude'))
+  ) {
+    return { target: 'claude', resolved: expanded }
+  }
+  if (base === 'brain' || (base === 'antigravity' && parent === '.gemini')) {
+    return { target: 'antigravityBrain', resolved: expanded }
+  }
+
   if (lower.includes('agy-sessions')) {
     return { target: 'antigravity', resolved: expanded }
   }
-  if (lower.includes('antigravity') || path.basename(lower) === 'brain') {
-    return { target: 'antigravityBrain', resolved: expanded }
-  }
-  if (lower.includes('.codex') || lower.includes('codex') || hasJsonlMatching(expanded, (n) => n.startsWith('rollout-'))) {
+  if (lower.includes('.codex') || lower.includes('codex')) {
     return { target: 'codex', resolved: expanded }
   }
   if (lower.includes('.claude') || lower.includes('claude')) {
     return { target: 'claude', resolved: expanded }
+  }
+  if (lower.includes('antigravity')) {
+    return { target: 'antigravityBrain', resolved: expanded }
   }
 
   return null

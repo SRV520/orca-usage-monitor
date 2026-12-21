@@ -10,6 +10,7 @@ import {
   derived,
   EmptyState,
   env,
+  files,
   Grid,
   Heading,
   plugin,
@@ -28,7 +29,9 @@ import {
   type Tone
 } from 'orca'
 import { buildUsageView } from './aggregator.ts'
+import { buildCsvExport, buildMarkdownExport } from './export.ts'
 import {
+  formatBudgetTarget,
   formatPercent,
   formatResetTime,
   formatShortDate,
@@ -51,12 +54,14 @@ const PROVIDER_KEYS: readonly ProviderFilter[] = ['all', 'antigravity', 'codex',
 // Persistent panel filters
 const periodAtom = atom<PeriodKey>('usage-monitor.period', '7d', { persist: 'plugin' })
 const providerAtom = atom<ProviderFilter>('usage-monitor.provider', 'all', { persist: 'plugin' })
+const groupModelsAtom = atom<boolean>('usage-monitor.groupModels', true, { persist: 'plugin' })
 
 // Runtime snapshot state
 const snapshotAtom = atom<UsageSnapshot | null>(null)
 const loadingAtom = atom<boolean>(false)
 const refreshingAtom = atom<boolean>(false)
 const loadErrorAtom = atom<string | null>(null)
+const exportErrorAtom = atom<string | null>(null)
 
 const localeAtom = derived<UiLocale>(() => {
   const snap = read(snapshotAtom)
@@ -67,7 +72,9 @@ const viewAtom = derived(() => {
   const snap = read(snapshotAtom)
   if (!snap) return null
   const nowMs = snap.updatedAt > 0 ? snap.updatedAt : Date.now()
-  return buildUsageView(snap, read(periodAtom), read(providerAtom), nowMs, read(localeAtom))
+  return buildUsageView(snap, read(periodAtom), read(providerAtom), nowMs, read(localeAtom), {
+    groupModels: read(groupModelsAtom)
+  })
 })
 
 let requestSeq = 0
@@ -84,7 +91,7 @@ async function loadSnapshot(mode: 'get' | 'refresh'): Promise<void> {
   try {
     const snap =
       mode === 'refresh'
-        ? await plugin.request('usage.refresh', { forceQuotas: true })
+        ? await plugin.request('usage.refresh', { forceQuotas: true, locale: env.locale })
         : await plugin.request('usage.getSnapshot')
     if (seq !== requestSeq) return
     set(snapshotAtom, snap)
@@ -96,6 +103,28 @@ async function loadSnapshot(mode: 'get' | 'refresh'): Promise<void> {
       set(loadingAtom, false)
       set(refreshingAtom, false)
     }
+  }
+}
+
+async function exportReport(kind: 'csv' | 'md'): Promise<void> {
+  const snap = read(snapshotAtom)
+  const view = read(viewAtom)
+  if (!snap || !view) return
+  const locale = read(localeAtom)
+  set(exportErrorAtom, null)
+
+  try {
+    const out =
+      kind === 'csv'
+        ? buildCsvExport(view, snap, locale)
+        : buildMarkdownExport(view, snap, locale)
+    await files.saveAs({
+      suggestedName: out.filename,
+      mimeType: kind === 'csv' ? 'text/csv;charset=utf-8' : 'text/markdown;charset=utf-8',
+      data: out.content
+    })
+  } catch (err) {
+    set(exportErrorAtom, err instanceof Error ? err.message : String(err))
   }
 }
 
@@ -248,9 +277,11 @@ export default function Panel() {
   const view = read(viewAtom)
   const period = read(periodAtom)
   const provider = read(providerAtom)
+  const groupModels = read(groupModelsAtom)
   const loading = read(loadingAtom)
   const refreshing = read(refreshingAtom)
   const loadError = read(loadErrorAtom)
+  const exportError = read(exportErrorAtom)
   const nowMs = snap && snap.updatedAt > 0 ? snap.updatedAt : Date.now()
   const currentYear = new Date(nowMs).getFullYear()
 
@@ -335,6 +366,12 @@ export default function Panel() {
         </Callout>
       ) : null}
 
+      {exportError ? (
+        <Callout tone="danger" title={t.exportErrorTitle} icon="error">
+          {exportError}
+        </Callout>
+      ) : null}
+
       {snap?.quotasError ? (
         <Callout tone="warning" title={t.quotasErrorTitle} icon="warning">
           {snap.quotasError}
@@ -401,7 +438,13 @@ export default function Panel() {
                   label={t.apiCost}
                   value={formatUsd(view.summary.costUsd, view.summary.estimated, locale)}
                   hint={view.summary.estimated ? t.estimatedPricingHint : t.publicPricingHint}
-                  tone={view.summary.costUsd === null ? 'warning' : 'accent'}
+                  tone={
+                    view.summary.costUsd === null
+                      ? 'warning'
+                      : period === 'today' && view.budget
+                        ? view.budget.tone
+                        : 'accent'
+                  }
                 />
                 <MetricTile
                   label={t.newInput}
@@ -418,6 +461,41 @@ export default function Panel() {
                   hint={`${formatPercent(view.summary.cachePercent, 1)} ${t.cachePercentSuffix}`}
                 />
               </Grid>
+
+              {view.budget ? (
+                <Box padding="xs" border={view.budget.tone} radius="sm" background="muted" gap="xs">
+                  <Row justify="between" align="center" gap="xs">
+                    <Text size="xs" weight="medium" truncate>
+                      {t.dailyBudgetTodayLabel}
+                    </Text>
+                    <Badge tone={view.budget.tone}>
+                      {formatUsd(view.budget.todayCostUsd, false, locale)} /{' '}
+                      {formatBudgetTarget(view.budget.targetUsd)} (
+                      {formatPercent(view.budget.todayPercent)})
+                    </Badge>
+                  </Row>
+                  <Progress
+                    label={t.dailyBudgetTodayLabel}
+                    labelHidden
+                    value={Math.min(100, Math.max(0, view.budget.todayPercent))}
+                  />
+                  {period !== 'today' && view.budget.periodAvgDailyUsd !== null ? (
+                    <Row justify="between" align="center" gap="xs">
+                      <Text size="xs" muted>
+                        {t.dailyBudgetAvgLabel(formatUsd(view.budget.periodAvgDailyUsd, false, locale))}
+                      </Text>
+                      {view.budget.daysOverBudget > 0 ? (
+                        <Text size="xs" tone="warning">
+                          {t.dailyBudgetDaysOver(
+                            view.budget.daysOverBudget,
+                            view.budget.periodActiveDays
+                          )}
+                        </Text>
+                      ) : null}
+                    </Row>
+                  ) : null}
+                </Box>
+              ) : null}
 
               <Row justify="between" align="center" gap="xs">
                 <Text size="xs" muted>
@@ -467,11 +545,23 @@ export default function Panel() {
 
           {/* 4. By model */}
           <Stack gap="xs">
-            <Row justify="between" align="center">
-              <Heading level={3}>{t.byModelHeading}</Heading>
-              <Text size="xs" muted>
-                {view.models.length}
-              </Text>
+            <Row justify="between" align="center" gap="xs">
+              <Row gap="xs" align="center">
+                <Heading level={3}>{t.byModelHeading}</Heading>
+                <Text size="xs" muted>
+                  {view.models.length}
+                </Text>
+              </Row>
+              {view.hasGroupingCandidates ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  icon={groupModels ? 'expand' : 'collapse'}
+                  onPress={() => set(groupModelsAtom, !groupModels)}
+                >
+                  {groupModels ? t.expandEfforts : t.groupEfforts}
+                </Button>
+              ) : null}
             </Row>
             {view.models.length === 0 ? (
               <EmptyState title={t.noUsageTitle} description={t.noUsageDesc} icon="bar-chart-3" />
@@ -487,6 +577,11 @@ export default function Panel() {
                         <Text size="xs" weight="medium" truncate>
                           {m.displayName}
                         </Text>
+                        {groupModels && m.efforts.length > 0 ? (
+                          <Text size="xs" muted truncate>
+                            {m.efforts.join(' · ')}
+                          </Text>
+                        ) : null}
                       </Row>
                       <Text
                         size="xs"
@@ -514,7 +609,31 @@ export default function Panel() {
 
           {/* 5. By day */}
           <Stack gap="xs">
-            <Heading level={3}>{t.byDayHeading}</Heading>
+            <Row justify="between" align="center" gap="xs">
+              <Heading level={3}>{t.byDayHeading}</Heading>
+              <Row gap="xs">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  icon="download"
+                  tooltip={t.exportCsvTooltip}
+                  disabled={!snap || view.summary.totalTokens === 0}
+                  onPress={() => void exportReport('csv')}
+                >
+                  {t.exportCsv}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  icon="file-text"
+                  tooltip={t.exportMdTooltip}
+                  disabled={!snap || view.summary.totalTokens === 0}
+                  onPress={() => void exportReport('md')}
+                >
+                  {t.exportMd}
+                </Button>
+              </Row>
+            </Row>
             <Table
               label={t.tableLabel}
               columns={dailyColumns}

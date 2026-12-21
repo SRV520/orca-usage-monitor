@@ -5,8 +5,10 @@ import type { UiLocale } from './i18n.ts'
 import {
   calculateCost,
   formatModelDisplayName,
+  isQuotaExemptModel,
   parseCustomPricing,
-  resolveModelPricing
+  resolveModelPricing,
+  splitModelEffort
 } from './pricing.ts'
 import {
   addTokenTotals,
@@ -30,6 +32,7 @@ export interface ModelRowView {
   quotaGroup: QuotaGroupId
   model: string
   displayName: string
+  efforts: string[]
   tokens: TokenTotals
   totalTokens: number
   cachePercent: number
@@ -58,6 +61,16 @@ export interface QuotaEquivalentView {
   equiv100CostUsd: number | null
 }
 
+export interface DailyBudgetView {
+  targetUsd: number
+  todayCostUsd: number
+  todayPercent: number
+  tone: 'success' | 'warning' | 'danger'
+  periodActiveDays: number
+  periodAvgDailyUsd: number | null
+  daysOverBudget: number
+}
+
 export interface SummaryView {
   tokens: TokenTotals
   totalTokens: number
@@ -80,8 +93,36 @@ export interface UsageViewModel {
   models: ModelRowView[]
   daily: DailyRowView[]
   quotaEquivalents: QuotaEquivalentView[]
+  hasGroupingCandidates: boolean
+  budget: DailyBudgetView | null
   customPricingError: string | null
   hasAnyEnabledProvider: boolean
+}
+
+export interface BuildUsageViewOptions {
+  groupModels?: boolean
+}
+
+const EFFORT_ORDER: readonly string[] = [
+  'xhigh',
+  'high',
+  'tiered-high',
+  'medium',
+  'tiered-medium',
+  'low',
+  'tiered-low',
+  'minimal'
+]
+
+function sortEfforts(efforts: Iterable<string>): string[] {
+  return Array.from(efforts).sort((a, b) => {
+    const ia = EFFORT_ORDER.indexOf(a)
+    const ib = EFFORT_ORDER.indexOf(b)
+    if (ia !== -1 && ib !== -1) return ia - ib
+    if (ia !== -1) return -1
+    if (ib !== -1) return 1
+    return a.localeCompare(b)
+  })
 }
 
 export function isProviderEnabled(provider: ProviderId, settings: PluginSettingsView): boolean {
@@ -158,6 +199,7 @@ function computeQuotaEquivalents(
     if (hasRecent) {
       for (const b of recentBuckets) {
         if (b.quotaGroup !== q.id) continue
+        if (isQuotaExemptModel(b.model)) continue
         if (b.epochMin < startMin || b.epochMin > nowMin + 5) continue
         weekTokens += sumAllTokens(b.tokens)
         const pricing = resolveModelPricing(b.model, customRules)
@@ -171,6 +213,7 @@ function computeQuotaEquivalents(
     } else {
       for (const b of dailyBuckets) {
         if (b.quotaGroup !== q.id) continue
+        if (isQuotaExemptModel(b.model)) continue
         if (b.date < startDate) continue
         weekTokens += sumAllTokens(b.tokens)
         const pricing = resolveModelPricing(b.model, customRules)
@@ -206,8 +249,10 @@ export function buildUsageView(
   period: PeriodKey,
   providerFilter: ProviderFilter,
   nowMs: number,
-  locale: UiLocale = 'en'
+  locale: UiLocale = 'en',
+  options?: BuildUsageViewOptions
 ): UsageViewModel {
+  const groupModels = options?.groupModels ?? false
   const { settings } = snapshot
   const customParsed = parseCustomPricing(settings.customPricingJson, locale)
   const customRules = customParsed.rules
@@ -273,17 +318,37 @@ export function buildUsageView(
   let summaryHasPriced = false
   let summaryEstimated = false
   const unpricedSet = new Set<string>()
+  let hasGroupingCandidates = false
+  const baseToRawModels = new Map<string, Set<string>>()
 
   const modelMap = new Map<
     string,
-    { provider: ProviderId; quotaGroup: QuotaGroupId; model: string; tokens: TokenTotals }
+    {
+      provider: ProviderId
+      quotaGroup: QuotaGroupId
+      model: string
+      efforts: Set<string>
+      tokens: TokenTotals
+      pricedCost: number
+      hasPriced: boolean
+      estimated: boolean
+      hasUnpriced: boolean
+    }
   >()
   const dayMap = new Map<
     string,
-    { totalTokens: number; steps: number; pricedCost: number; hasPriced: boolean; estimated: boolean; hasUnpriced: boolean }
+    {
+      totalTokens: number
+      steps: number
+      pricedCost: number
+      hasPriced: boolean
+      estimated: boolean
+      hasUnpriced: boolean
+    }
   >()
 
   for (const row of selectedRows) {
+    const rowTokSum = sumAllTokens(row.tokens)
     addTokenTotals(summaryTokens, row.tokens)
 
     const pricing = resolveModelPricing(row.model, customRules)
@@ -293,22 +358,55 @@ export function buildUsageView(
       summaryPricedCost += cost.costUsd
       summaryHasPriced = true
       if (cost.estimated) summaryEstimated = true
-    } else if (sumAllTokens(row.tokens) > 0) {
+    } else if (rowTokSum > 0) {
       unpricedSet.add(row.model)
     }
 
-    const modelKey = `${row.provider}:${row.quotaGroup}:${row.model}`
+    const split = splitModelEffort(row.model)
+    const baseGroupKey = `${row.provider}:${row.quotaGroup}:${split.baseModel}`
+    if (rowTokSum > 0) {
+      if (split.effort !== null) {
+        hasGroupingCandidates = true
+      }
+      let rawSet = baseToRawModels.get(baseGroupKey)
+      if (!rawSet) {
+        rawSet = new Set<string>()
+        baseToRawModels.set(baseGroupKey, rawSet)
+      }
+      rawSet.add(row.model.trim().toLowerCase())
+      if (rawSet.size > 1) {
+        hasGroupingCandidates = true
+      }
+    }
+
+    const targetModelName = groupModels ? split.baseModel : row.model
+    const modelKey = groupModels ? baseGroupKey : `${row.provider}:${row.quotaGroup}:${row.model}`
     let mEntry = modelMap.get(modelKey)
     if (!mEntry) {
       mEntry = {
         provider: row.provider,
         quotaGroup: row.quotaGroup,
-        model: row.model,
-        tokens: emptyTokenTotals()
+        model: targetModelName,
+        efforts: new Set<string>(),
+        tokens: emptyTokenTotals(),
+        pricedCost: 0,
+        hasPriced: false,
+        estimated: false,
+        hasUnpriced: false
       }
       modelMap.set(modelKey, mEntry)
     }
     addTokenTotals(mEntry.tokens, row.tokens)
+    if (groupModels && split.effort && rowTokSum > 0) {
+      mEntry.efforts.add(split.effort)
+    }
+    if (cost.costUsd !== null) {
+      mEntry.pricedCost += cost.costUsd
+      mEntry.hasPriced = true
+      if (cost.estimated) mEntry.estimated = true
+    } else if (rowTokSum > 0) {
+      mEntry.hasUnpriced = true
+    }
 
     let dEntry = dayMap.get(row.date)
     if (!dEntry) {
@@ -322,7 +420,6 @@ export function buildUsageView(
       }
       dayMap.set(row.date, dEntry)
     }
-    const rowTokSum = sumAllTokens(row.tokens)
     dEntry.totalTokens += rowTokSum
     dEntry.steps += row.tokens.steps
     if (cost.costUsd !== null) {
@@ -336,8 +433,6 @@ export function buildUsageView(
 
   const models: ModelRowView[] = []
   for (const [key, m] of modelMap.entries()) {
-    const pricing = resolveModelPricing(m.model, customRules)
-    const cost = calculateCost(m.tokens, pricing)
     const totalTokens = sumAllTokens(m.tokens)
     if (totalTokens <= 0) continue
     models.push({
@@ -346,12 +441,13 @@ export function buildUsageView(
       quotaGroup: m.quotaGroup,
       model: m.model,
       displayName: formatModelDisplayName(m.model, locale),
+      efforts: groupModels ? sortEfforts(m.efforts) : [],
       tokens: m.tokens,
       totalTokens,
       cachePercent: cachePercentOf(m.tokens),
-      costUsd: cost.costUsd,
-      estimated: cost.estimated,
-      unknownPricing: cost.unknown
+      costUsd: m.hasPriced ? m.pricedCost : null,
+      estimated: m.estimated,
+      unknownPricing: !m.hasPriced
     })
   }
   models.sort((a, b) => {
@@ -388,6 +484,32 @@ export function buildUsageView(
     nowMs
   )
 
+  let budget: DailyBudgetView | null = null
+  if (settings.dailyBudgetUsd > 0) {
+    let todayCostUsd = 0
+    for (const b of snapshot.dailyBuckets) {
+      if (b.date !== todayIso) continue
+      if (!matchesFilter(b.provider, providerFilter, settings)) continue
+      const pricing = resolveModelPricing(b.model, customRules)
+      const cost = calculateCost(b.tokens, pricing)
+      if (cost.costUsd !== null) {
+        todayCostUsd += cost.costUsd
+      }
+    }
+    const todayPercent = (todayCostUsd / settings.dailyBudgetUsd) * 100
+    const tone: DailyBudgetView['tone'] =
+      todayPercent >= 100 ? 'danger' : todayPercent >= 80 ? 'warning' : 'success'
+    budget = {
+      targetUsd: settings.dailyBudgetUsd,
+      todayCostUsd,
+      todayPercent,
+      tone,
+      periodActiveDays: daily.length,
+      periodAvgDailyUsd: daily.length > 0 && summaryHasPriced ? summaryPricedCost / daily.length : null,
+      daysOverBudget: daily.filter((d) => (d.costUsd ?? 0) > settings.dailyBudgetUsd).length
+    }
+  }
+
   return {
     period,
     provider: providerFilter,
@@ -405,6 +527,8 @@ export function buildUsageView(
     models,
     daily,
     quotaEquivalents,
+    hasGroupingCandidates,
+    budget,
     customPricingError,
     hasAnyEnabledProvider
   }

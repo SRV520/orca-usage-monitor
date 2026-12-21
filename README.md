@@ -6,8 +6,11 @@ A lightweight, **100% local** Orca plugin (`trusted-worker` + native `"ui": "com
 
 - **Live quotas** (5-hour and weekly windows + reset countdown) for **Antigravity · Gemini**, **Antigravity · Claude/GPT**, **Codex**, and **Claude Code** via local `orca account list --json`;
 - **Token breakdown** (new input, cache read/write, cache %, output + informational thinking/reasoning) by day and by model across **Antigravity**, **Codex**, and **Claude Code**;
-- **Estimated API cost** from built-in open API rates, clearly marked with `~` for approximate pricing (`unpriced` when a model has no rate) and overridable via JSON;
-- **100% weekly quota equivalent** when both weekly tokens and `usedPercent > 0` are available;
+- **API cost** from built-in official public API rates across Google Gemini (including Helium & Argon), Anthropic Claude (including Fable 5.2, Opus 5.5, Sonnet 5.5), and OpenAI/Codex (including GPT-6.3 Astra, 6.2 Sol, 6.1 Terra, 6 Luna; `codex-auto-review` at `$0.00`), overridable via JSON (`~` appears only when you mark `"estimated": true` in `customPricingJson`);
+- **Effort-level grouping** in "By model" (collapses `high` / `medium` / `low` / `xhigh` / `tiered-*` variants into one card with a toggle button to expand);
+- **Daily budget target (`dailyBudgetUsd`)** with progress bar and threshold highlights in the summary card and bottom status bar pill;
+- **One-click CSV & Markdown export** for the selected period using Orca's native save dialog (`files.saveAs`, no extra capabilities);
+- **100% weekly quota equivalent** when both weekly tokens and `usedPercent > 0` are available (excluding quota-exempt `codex-auto-review`);
 - **Automatic EN / RU localization** following Orca's UI language (or overridden in plugin settings);
 - **Zero external network calls** and **zero runtime npm dependencies**. All personal identifiers (`email`, `accountId`, `providerAccountId`, `subject`) returned by Orca CLI are stripped immediately and never stored or displayed.
 
@@ -30,7 +33,7 @@ The scanner uses an incremental cache in `orca.storage` keyed by `path + mtimeMs
 
 ### Counting Accuracy Notes
 - **Antigravity:** `input_tokens` excludes cache reads; `output_tokens` already includes thinking tokens. `CHECKPOINT` lines without a `model` field inherit the conversation's model.
-- **Codex:** subtracts `cached_input_tokens` from `input_tokens`, deduplicates repeated `token_count` cumulative snapshots, skips inherited parent baselines in forked rollouts, and avoids double-counting `reasoning_output_tokens`.
+- **Codex:** subtracts `cached_input_tokens` from `input_tokens`, deduplicates repeated `token_count` cumulative snapshots, skips inherited parent baselines in forked rollouts, avoids double-counting `reasoning_output_tokens`, and treats `codex-auto-review` as `$0.00` and quota-exempt.
 - **Claude Code:** skips zero-token `<synthetic>` entries and deduplicates streaming chunks globally across files by `message.id` (falling back to `requestId`).
 
 ## Settings
@@ -45,6 +48,7 @@ The scanner uses an incremental cache in `orca.storage` keyed by `path + mtimeMs
 | `includeStandaloneAntigravity` | `true` | Also scan standalone `~/.gemini/antigravity/brain` logs |
 | `scanWsl` | `true` | On Windows, include currently running WSL distributions |
 | `quotaRefreshMinutes` | `10` | Auto-refresh interval in minutes (`0` = manual refresh only) |
+| `dailyBudgetUsd` | `0` | Optional daily API cost target in USD (`0` = disabled) |
 | `customPricingJson` | `""` | JSON overrides (`$ per 1M tokens`), takes precedence over built-in rates |
 | `extraLogFolders` | `""` | Extra folders (one per line) to scan for JSONL transcripts |
 
@@ -88,7 +92,7 @@ orca plugin install srv520.usage-monitor --json
 
 ### Direct from GitHub
 ```bash
-orca plugin install SRV520/orca-usage-monitor@v0.1.0 --json
+orca plugin install SRV520/orca-usage-monitor@v0.1.1 --json
 ```
 
 ## Development
@@ -113,7 +117,10 @@ npm run inspect    # orca plugin inspect . --json
 - Живые квоты (5ч и неделя + время сброса) для **Antigravity · Gemini**, **Antigravity · Claude/GPT**, **Codex** и **Claude Code** через локальный `orca account list --json` (без сохранения email, `accountId` и `subject`).
 - Расход токенов по дням и моделям (новый ввод, чтение/запись кеша, `% кеша`, вывод и справочно thinking/reasoning) для **Antigravity** (включая standalone Antigravity IDE), **Codex** и **Claude Code** на **Windows, WSL (только запущенные дистрибутивы), macOS и Linux**.
 - Инкрементальный шардированный кэш в `orca.storage` по `path + mtimeMs + size` — повторное сканирование читает только новые или изменённые файлы.
-- Пересчёт в ориентировочную API-стоимость по открытым тарифам (с пометкой `~` для оценочных прайсов и статусом `тариф не задан` для неизвестных моделей) + переопределение через `customPricingJson`.
+- Пересчёт в API-стоимость по официальным публичным тарифам Google Gemini (включая Helium и Argon), Anthropic Claude (включая Fable 5.2, Opus 5.5, Sonnet 5.5) и OpenAI/Codex (включая GPT-6.3 Astra, 6.2 Sol, 6.1 Terra, 6 Luna; `codex-auto-review` — `$0.00` и не учитывается в эквиваленте 100% квоты Codex) + переопределение через `customPricingJson` (`~` показывается только если пользователь сам указал `"estimated": true`).
+- Группировка уровней effort (`high` / `medium` / `low` / `xhigh` / `tiered-*`) в одну карточку модели с кнопкой разворота «По уровням».
+- Ориентир дневного бюджета (`dailyBudgetUsd`) с прогресс-баром и подсветкой в сводке и статус-баре.
+- Экспорт сводки, моделей и таблицы по дням за выбранный период в **CSV** (UTF-8 BOM) и **Markdown** через штатный диалог сохранения Orca (`files.saveAs`, без новых разрешений).
 - Автоматический выбор языка **RU / EN** по языку интерфейса Orca (или вручную в настройке `language`).
 - **Никаких внешних сетевых запросов** и runtime npm-зависимостей.
 
@@ -123,7 +130,7 @@ npm run inspect    # orca plugin inspect . --json
 ```bash
 orca plugin install srv520.usage-monitor --json
 # или напрямую из GitHub:
-orca plugin install SRV520/orca-usage-monitor@v0.1.0 --json
+orca plugin install SRV520/orca-usage-monitor@v0.1.1 --json
 ```
 
 ## License

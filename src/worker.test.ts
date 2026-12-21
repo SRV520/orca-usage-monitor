@@ -163,6 +163,7 @@ test('worker updates and hides status bar item according to showStatusBar settin
       includeStandaloneAntigravity: false,
       scanWsl: false,
       quotaRefreshMinutes: 0,
+      dailyBudgetUsd: 0,
       customPricingJson: '',
       extraLogFolders: ''
     },
@@ -180,4 +181,70 @@ test('worker updates and hides status bar item according to showStatusBar settin
   assert.deepEqual(statusCalls[0], { id: 'quota-pill', visible: false })
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
+})
+
+test('worker formats daily budget in status bar pill and escalates tone to danger when exceeded', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-monitor-budget-'))
+  try {
+    const codexDir = path.join(tmpDir, '.codex', 'sessions', '2026', '12', '21')
+    fs.mkdirSync(codexDir, { recursive: true })
+    const nowIso = new Date().toISOString()
+    // 2M input tokens of gpt-6.3-astra ($8/1M) = $16.00 > $10 budget
+    fs.writeFileSync(
+      path.join(codexDir, 'rollout.jsonl'),
+      [
+        JSON.stringify({ timestamp: nowIso, type: 'turn_context', payload: { model: 'gpt-6.3-astra' } }),
+        JSON.stringify({
+          timestamp: nowIso,
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              total_token_usage: { input_tokens: 2_000_000, cached_input_tokens: 0, output_tokens: 0, total_tokens: 2_000_000 },
+              last_token_usage: { input_tokens: 2_000_000, cached_input_tokens: 0, output_tokens: 0, total_tokens: 2_000_000 },
+              last_usage_includes_reasoning: true
+            }
+          }
+        })
+      ].join('\n') + '\n'
+    )
+
+    const host = mockHost({
+      settings: {
+        language: 'en',
+        showStatusBar: true,
+        showAntigravity: false,
+        showCodex: true,
+        showClaude: false,
+        includeStandaloneAntigravity: false,
+        scanWsl: false,
+        quotaRefreshMinutes: 0,
+        dailyBudgetUsd: 10,
+        customPricingJson: '',
+        extraLogFolders: path.join(tmpDir, '.codex', 'sessions')
+      },
+      results: {
+        'statusBar.update': { ok: true }
+      }
+    })
+    const worker = await mountWorker(main, { host })
+    await worker.request('usage.getSnapshot')
+
+    const statusCalls = worker.host.callsOf('statusBar.update') as Array<{
+      id: string
+      text?: string
+      tone?: string
+      tooltip?: string
+      visible?: boolean
+    }>
+    assert.equal(statusCalls.length, 1)
+    assert.equal(statusCalls[0].visible, true)
+    assert.ok(statusCalls[0].text?.includes('/$10'), `expected /$10 in "${statusCalls[0].text}"`)
+    assert.equal(statusCalls[0].tone, 'danger')
+    assert.ok(statusCalls[0].tooltip?.includes('Daily budget:'))
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
 })

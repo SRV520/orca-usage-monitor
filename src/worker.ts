@@ -2,7 +2,7 @@
 // Loaded by Orca without a build step; persistent cache lives in orca.storage.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { buildUsageView } from './aggregator.ts'
-import { formatPercent, formatUsd, quotaBadgeLabel } from './format.ts'
+import { formatBudgetTarget, formatPercent, formatUsd, quotaBadgeLabel } from './format.ts'
 import { MESSAGES, resolveLocale } from './i18n.ts'
 import { parseCustomPricing } from './pricing.ts'
 import {
@@ -23,6 +23,19 @@ let lastSnapshot: UsageSnapshot | null = null
 let inFlight: Promise<UsageSnapshot> | null = null
 let settingsSub: { dispose(): void } | null = null
 let currentIntervalMinutes = -1
+let lastClientLocale: string | undefined
+
+function getHostFallbackLocale(): string | undefined {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().locale
+  } catch {
+    return undefined
+  }
+}
+
+function getEffectiveLocale(setting: PluginSettingsView['language']): ReturnType<typeof resolveLocale> {
+  return resolveLocale(setting, lastClientLocale ?? getHostFallbackLocale())
+}
 
 function normalizeLanguage(raw: unknown): PluginSettingsView['language'] {
   if (raw === 'en' || raw === 'ru' || raw === 'auto') return raw
@@ -35,6 +48,12 @@ function normalizeSettings(raw: Record<string, unknown>): PluginSettingsView {
     typeof refreshRaw === 'number' && Number.isFinite(refreshRaw)
       ? Math.max(0, Math.min(1440, Math.round(refreshRaw)))
       : DEFAULT_SETTINGS.quotaRefreshMinutes
+
+  const budgetRaw = raw.dailyBudgetUsd
+  const dailyBudgetUsd =
+    typeof budgetRaw === 'number' && Number.isFinite(budgetRaw)
+      ? Math.max(0, Math.min(100_000, budgetRaw))
+      : DEFAULT_SETTINGS.dailyBudgetUsd
 
   return {
     language: normalizeLanguage(raw.language),
@@ -56,6 +75,7 @@ function normalizeSettings(raw: Record<string, unknown>): PluginSettingsView {
         : DEFAULT_SETTINGS.includeStandaloneAntigravity,
     scanWsl: typeof raw.scanWsl === 'boolean' ? raw.scanWsl : DEFAULT_SETTINGS.scanWsl,
     quotaRefreshMinutes,
+    dailyBudgetUsd,
     customPricingJson:
       typeof raw.customPricingJson === 'string'
         ? raw.customPricingJson
@@ -87,7 +107,7 @@ function formatStatusBarPayload(snapshot: UsageSnapshot): {
     return { id: STATUS_BAR_ITEM_ID, visible: false }
   }
 
-  const locale = resolveLocale(snapshot.settings.language)
+  const locale = getEffectiveLocale(snapshot.settings.language)
   const t = MESSAGES[locale]
   const todayView = buildUsageView(snapshot, 'today', 'all', snapshot.updatedAt, locale)
 
@@ -109,16 +129,36 @@ function formatStatusBarPayload(snapshot: UsageSnapshot): {
     tooltipLines.push(`${q.label}: ${details.join(' · ')}`)
   }
 
+  const budgetTarget = snapshot.settings.dailyBudgetUsd
+  const hasBudget = budgetTarget > 0
+  let budgetPct = 0
+
   if (todayView.summary.totalTokens > 0 && todayView.summary.costUsd !== null) {
     const costText = formatUsd(todayView.summary.costUsd, todayView.summary.estimated, locale)
-    parts.push(costText)
-    tooltipLines.push(`${t.statusBarTooltipToday}: ${costText}`)
+    if (hasBudget) {
+      budgetPct = (todayView.summary.costUsd / budgetTarget) * 100
+      const targetStr = formatBudgetTarget(budgetTarget)
+      parts.push(`${costText}/${targetStr}`)
+      tooltipLines.push(
+        `${t.statusBarTooltipBudget}: ${costText} / ${targetStr} (${formatPercent(budgetPct)})`
+      )
+    } else {
+      parts.push(costText)
+      tooltipLines.push(`${t.statusBarTooltipToday}: ${costText}`)
+    }
+  } else if (hasBudget) {
+    const targetStr = formatBudgetTarget(budgetTarget)
+    tooltipLines.push(`${t.statusBarTooltipBudget}: $0.00 / ${targetStr} (0%)`)
   }
 
   tooltipLines.push(t.statusBarTooltipToggle)
 
   const tone: 'neutral' | 'warning' | 'danger' =
-    maxUsed >= 90 ? 'danger' : maxUsed >= 75 ? 'warning' : 'neutral'
+    maxUsed >= 90 || (hasBudget && budgetPct >= 100)
+      ? 'danger'
+      : maxUsed >= 75 || (hasBudget && budgetPct >= 80)
+        ? 'warning'
+        : 'neutral'
 
   return {
     id: STATUS_BAR_ITEM_ID,
@@ -172,7 +212,7 @@ async function refreshSnapshot(
     const settings = await readSettings(orca)
     configureAutoRefresh(orca, settings.quotaRefreshMinutes)
 
-    const locale = resolveLocale(settings.language)
+    const locale = getEffectiveLocale(settings.language)
     const { error: customPricingError } = parseCustomPricing(settings.customPricingJson, locale)
 
     const [scanRes, quotasRes] = await Promise.all([
@@ -233,6 +273,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   activeOrca = orca
   lastSnapshot = null
   currentIntervalMinutes = -1
+  lastClientLocale = undefined
 
   orca.panels.handle('usage.getSnapshot', async () => {
     if (lastSnapshot) {
@@ -242,6 +283,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('usage.refresh', async (input) => {
+    if (typeof input?.locale === 'string' && input.locale.trim()) {
+      lastClientLocale = input.locale.trim()
+    }
     const forceQuotas = input?.forceQuotas !== false
     const snapshot = await refreshSnapshot(orca, forceQuotas)
     orca.panels.post('usage.changed', { updatedAt: snapshot.updatedAt })
@@ -282,4 +326,5 @@ export function deactivate(): void {
   lastSnapshot = null
   inFlight = null
   currentIntervalMinutes = -1
+  lastClientLocale = undefined
 }

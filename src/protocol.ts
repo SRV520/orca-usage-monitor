@@ -72,6 +72,7 @@ export interface PluginSettingsView {
   includeStandaloneAntigravity: boolean
   scanWsl: boolean
   quotaRefreshMinutes: number
+  dailyBudgetUsd: number
   customPricingJson: string
   extraLogFolders: string
 }
@@ -111,6 +112,7 @@ export interface ModelPricing {
 
 export interface RefreshInput {
   forceQuotas?: boolean
+  locale?: string
 }
 
 export const DEFAULT_SETTINGS: PluginSettingsView = {
@@ -122,6 +124,7 @@ export const DEFAULT_SETTINGS: PluginSettingsView = {
   includeStandaloneAntigravity: true,
   scanWsl: true,
   quotaRefreshMinutes: 10,
+  dailyBudgetUsd: 0,
   customPricingJson: '',
   extraLogFolders: ''
 }

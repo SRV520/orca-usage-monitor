@@ -3,8 +3,8 @@
   "manifestVersion": 2,
   "id": "usage-monitor",
   "name": "Usage & Quota Monitor",
-  "version": "0.1.0",
-  "description": "Local-only sidebar panel and status bar pill showing live 5h/weekly quotas, token breakdown, and estimated API cost for Antigravity, Codex, and Claude Code. Zero network calls.",
+  "version": "0.1.1",
+  "description": "Local-only sidebar panel and status bar pill showing live 5h/weekly quotas, token breakdown, and API cost for Antigravity, Codex, and Claude Code. Zero network calls.",
   "author": {
     "name": "SRV520",
     "url": "https://github.com/SRV520"
@@ -125,6 +125,15 @@
         "default": 10,
         "minimum": 0,
         "maximum": 1440
+      },
+      {
+        "key": "dailyBudgetUsd",
+        "title": "Daily budget target (USD)",
+        "description": "Optional daily API cost target in USD (for example, 10 or 25). Highlights daily spend progress in the summary card and status bar. Set to 0 to disable.",
+        "type": "number",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 100000
       },
       {
         "key": "customPricingJson",
