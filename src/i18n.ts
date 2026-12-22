@@ -1,6 +1,6 @@
 // Bilingual dictionary (EN / RU) for panel UI and status bar.
 // Zero node:* imports: shared between worker and components panel.
-import type { PeriodKey, ProviderFilter } from './protocol.ts'
+import type { PeriodKey, ProviderFilter, QuotaErrorKind } from './protocol.ts'
 
 export type UiLocale = 'en' | 'ru'
 export type LanguageSetting = 'auto' | UiLocale
@@ -12,6 +12,11 @@ export interface UiMessages {
   waitingData: string
   refresh: string
   refreshing: string
+  subscriptionsToggleLabel: string
+  subscriptionsTitle: string
+  subAntigravityLabel: string
+  subCodexLabel: string
+  subClaudeLabel: string
   periods: Record<PeriodKey, string>
   providers: Record<ProviderFilter, string>
   loadErrorTitle: string
@@ -77,6 +82,7 @@ export interface UiMessages {
   cachedQuotasPrefix: string
   quotasFetchFailedPrefix: string
   orcaCliUnavailable: string
+  quotaErrorTexts: Record<QuotaErrorKind, string>
   scanFailedPrefix: string
   statusBarDefault: string
   statusBarTooltipTitle: string
@@ -99,6 +105,11 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
     waitingData: 'Waiting for data',
     refresh: 'Refresh',
     refreshing: 'Reading...',
+    subscriptionsToggleLabel: 'Tracked subscriptions',
+    subscriptionsTitle: 'Tracked subscriptions',
+    subAntigravityLabel: 'Antigravity (Gemini + Claude/GPT)',
+    subCodexLabel: 'Codex (OpenAI)',
+    subClaudeLabel: 'Claude Code (standalone)',
     periods: {
       today: 'Today',
       '7d': '7d',
@@ -177,6 +188,15 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
     cachedQuotasPrefix: 'Showing cached quotas:',
     quotasFetchFailedPrefix: 'Failed to fetch quotas:',
     orcaCliUnavailable: 'Orca CLI unavailable',
+    quotaErrorTexts: {
+      cached_timeout: 'Showing cached quotas — Orca CLI timed out while refreshing accounts.',
+      cached_cli_failed: 'Showing cached quotas — Orca CLI was busy or restarting.',
+      cached_parse_error: 'Showing cached quotas — unexpected response from Orca CLI.',
+      unavailable_timeout: 'Quotas unavailable — Orca CLI timed out while refreshing accounts.',
+      unavailable_cli_missing: 'Quotas unavailable — Orca CLI binary was not found on this host.',
+      unavailable_cli_failed: 'Quotas unavailable — Orca CLI was busy or restarting.',
+      unavailable_parse_error: 'Quotas unavailable — unexpected response from Orca CLI.'
+    },
     scanFailedPrefix: 'Failed to scan logs:',
     statusBarDefault: 'Quotas',
     statusBarTooltipTitle: 'Usage & Quota Monitor',
@@ -200,6 +220,11 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
     waitingData: 'Ожидание данных',
     refresh: 'Обновить',
     refreshing: 'Читаю...',
+    subscriptionsToggleLabel: 'Отслеживаемые подписки',
+    subscriptionsTitle: 'Отслеживаемые подписки',
+    subAntigravityLabel: 'Antigravity (Gemini + Claude/GPT)',
+    subCodexLabel: 'Codex (OpenAI)',
+    subClaudeLabel: 'Claude Code (отдельная подписка)',
     periods: {
       today: 'Сегодня',
       '7d': '7д',
@@ -278,6 +303,15 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
     cachedQuotasPrefix: 'Показаны кэшированные квоты:',
     quotasFetchFailedPrefix: 'Не удалось получить квоты:',
     orcaCliUnavailable: 'orca CLI недоступен',
+    quotaErrorTexts: {
+      cached_timeout: 'Показаны сохранённые квоты — Orca CLI не успел ответить за отведённое время.',
+      cached_cli_failed: 'Показаны сохранённые квоты — Orca CLI был занят или перезапускался.',
+      cached_parse_error: 'Показаны сохранённые квоты — получен некорректный ответ от Orca CLI.',
+      unavailable_timeout: 'Квоты недоступны — Orca CLI не успел ответить за отведённое время.',
+      unavailable_cli_missing: 'Квоты недоступны — исполняемый файл Orca CLI не найден.',
+      unavailable_cli_failed: 'Квоты недоступны — Orca CLI был занят или перезапускался.',
+      unavailable_parse_error: 'Квоты недоступны — получен некорректный ответ от Orca CLI.'
+    },
     scanFailedPrefix: 'Ошибка сканирования логов:',
     statusBarDefault: 'Квоты',
     statusBarTooltipTitle: 'Монитор квот и токенов',
@@ -305,4 +339,20 @@ export function resolveLocale(
     return 'ru'
   }
   return 'en'
+}
+
+export function formatQuotaErrorText(
+  kind: QuotaErrorKind | null | undefined,
+  detail: string | null | undefined,
+  locale: UiLocale
+): string | null {
+  const cleanedDetail = typeof detail === 'string' ? detail.trim() : ''
+  if (kind) {
+    const base = MESSAGES[locale].quotaErrorTexts[kind]
+    if (cleanedDetail && cleanedDetail !== base && !cleanedDetail.startsWith(base)) {
+      return `${base} (${cleanedDetail})`
+    }
+    return base
+  }
+  return cleanedDetail || null
 }

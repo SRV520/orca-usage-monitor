@@ -3,24 +3,27 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { buildUsageView } from './aggregator.ts'
 import { formatBudgetTarget, formatPercent, formatUsd, quotaBadgeLabel } from './format.ts'
-import { MESSAGES, resolveLocale } from './i18n.ts'
+import { formatQuotaErrorText, MESSAGES, resolveLocale } from './i18n.ts'
 import { parseCustomPricing } from './pricing.ts'
 import {
   DEFAULT_SETTINGS,
   type PluginSettingsView,
   type UsageSnapshot
 } from './protocol.ts'
-import { createDefaultQuotas, fetchLiveQuotas } from './quotas.ts'
+import { createDefaultQuotas, fetchLiveQuotas, sanitizeCliErrorMessage } from './quotas.ts'
 import { scanLocalUsage } from './scanner.ts'
 
 const STATUS_BAR_ITEM_ID = 'quota-pill'
-const BOOT_REFRESH_DELAY_MS = 1500
+const BOOT_REFRESH_DELAY_MS = 6_000
+const SELF_HEAL_COOLDOWN_MS = 10_000
 
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 let bootTimer: ReturnType<typeof setTimeout> | null = null
 let activeOrca: OrcaWorkerApi | null = null
 let lastSnapshot: UsageSnapshot | null = null
 let inFlight: Promise<UsageSnapshot> | null = null
+let queuedRefresh: { forceQuotas: boolean; isManual: boolean } | null = null
+let lastHealAttemptAt = 0
 let settingsSub: { dispose(): void } | null = null
 let currentIntervalMinutes = -1
 let lastClientLocale: string | undefined
@@ -189,7 +192,7 @@ function configureAutoRefresh(orca: OrcaWorkerApi, minutes: number): void {
   if (minutes <= 0) return
 
   refreshTimer = setInterval(() => {
-    void refreshSnapshot(orca, true).then((snap) => {
+    void refreshSnapshot(orca, true, false).then((snap) => {
       if (activeOrca) {
         activeOrca.panels.post('usage.changed', { updatedAt: snap.updatedAt })
       }
@@ -203,9 +206,23 @@ function configureAutoRefresh(orca: OrcaWorkerApi, minutes: number): void {
 
 async function refreshSnapshot(
   orca: OrcaWorkerApi,
-  forceQuotas: boolean
+  forceQuotas: boolean,
+  isManual = false
 ): Promise<UsageSnapshot> {
-  if (inFlight) return inFlight
+  if (inFlight) {
+    queuedRefresh = {
+      forceQuotas: (queuedRefresh?.forceQuotas ?? false) || forceQuotas,
+      isManual: (queuedRefresh?.isManual ?? false) || isManual
+    }
+    return inFlight.then(() => {
+      if (!queuedRefresh || !activeOrca) {
+        return lastSnapshot!
+      }
+      const next = queuedRefresh
+      queuedRefresh = null
+      return refreshSnapshot(activeOrca, next.forceQuotas, next.isManual)
+    })
+  }
 
   inFlight = (async () => {
     const nowMs = Date.now()
@@ -231,18 +248,24 @@ async function refreshSnapshot(
         }
       }),
       forceQuotas || !lastSnapshot
-        ? fetchLiveQuotas(orca.storage, nowMs).catch((err) => {
-            const msg = err instanceof Error ? err.message : String(err)
-            orca.log(`Quota fetch failed: ${msg}`)
+        ? fetchLiveQuotas(orca.storage, nowMs, {
+            locale,
+            retryDelaysMs: isManual ? [2_000] : [3_000, 8_000]
+          }).catch((err) => {
+            const detail = sanitizeCliErrorMessage(err instanceof Error ? err.message : String(err))
+            orca.log(`Quota fetch failed: ${detail || 'cli error'}`)
             return {
               quotas: createDefaultQuotas(nowMs),
               updatedAt: 0,
-              error: `Quotas unavailable (${msg})`
+              errorKind: 'unavailable_cli_failed' as const,
+              detail: detail || null,
+              error: formatQuotaErrorText('unavailable_cli_failed', detail || null, locale)
             }
           })
         : Promise.resolve({
             quotas: lastSnapshot.quotas,
             updatedAt: lastSnapshot.quotasUpdatedAt,
+            errorKind: lastSnapshot.quotasErrorKind ?? null,
             error: lastSnapshot.quotasError
           })
     ])
@@ -251,6 +274,7 @@ async function refreshSnapshot(
       updatedAt: nowMs,
       quotasUpdatedAt: quotasRes.updatedAt,
       quotasError: quotasRes.error,
+      quotasErrorKind: quotasRes.errorKind ?? null,
       quotas: quotasRes.quotas,
       dailyBuckets: scanRes.dailyBuckets,
       recentBuckets: scanRes.recentBuckets,
@@ -272,14 +296,25 @@ async function refreshSnapshot(
 export default function activate(orca: OrcaWorkerApi): void {
   activeOrca = orca
   lastSnapshot = null
+  queuedRefresh = null
+  lastHealAttemptAt = 0
   currentIntervalMinutes = -1
   lastClientLocale = undefined
 
   orca.panels.handle('usage.getSnapshot', async () => {
     if (lastSnapshot) {
+      const hasQuotaIssue = lastSnapshot.quotasError !== null || Boolean(lastSnapshot.quotasErrorKind)
+      if (hasQuotaIssue && !inFlight && Date.now() - lastHealAttemptAt >= SELF_HEAL_COOLDOWN_MS) {
+        lastHealAttemptAt = Date.now()
+        void refreshSnapshot(orca, true, false).then((fresh) => {
+          if (activeOrca) {
+            activeOrca.panels.post('usage.changed', { updatedAt: fresh.updatedAt })
+          }
+        })
+      }
       return lastSnapshot
     }
-    return refreshSnapshot(orca, true)
+    return refreshSnapshot(orca, true, false)
   })
 
   orca.panels.handle('usage.refresh', async (input) => {
@@ -287,24 +322,24 @@ export default function activate(orca: OrcaWorkerApi): void {
       lastClientLocale = input.locale.trim()
     }
     const forceQuotas = input?.forceQuotas !== false
-    const snapshot = await refreshSnapshot(orca, forceQuotas)
+    const snapshot = await refreshSnapshot(orca, forceQuotas, forceQuotas)
     orca.panels.post('usage.changed', { updatedAt: snapshot.updatedAt })
     return snapshot
   })
 
   settingsSub = orca.settings.onDidChange(() => {
-    void refreshSnapshot(orca, false).then((snap) => {
+    void refreshSnapshot(orca, false, false).then((snap) => {
       if (activeOrca) {
         activeOrca.panels.post('usage.changed', { updatedAt: snap.updatedAt })
       }
     })
   })
 
-  // Deferred initial status-bar update so fast checks/tests settle cleanly before spawning CLI.
+  // Deferred initial status-bar update so Orca finishes restarting before spawning CLI.
   bootTimer = setTimeout(() => {
     bootTimer = null
     if (!activeOrca || lastSnapshot) return
-    void refreshSnapshot(activeOrca, true)
+    void refreshSnapshot(activeOrca, true, false)
   }, BOOT_REFRESH_DELAY_MS)
   if (typeof bootTimer.unref === 'function') {
     bootTimer.unref()
@@ -325,6 +360,8 @@ export function deactivate(): void {
   activeOrca = null
   lastSnapshot = null
   inFlight = null
+  queuedRefresh = null
+  lastHealAttemptAt = 0
   currentIntervalMinutes = -1
   lastClientLocale = undefined
 }

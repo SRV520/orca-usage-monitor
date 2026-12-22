@@ -2,7 +2,7 @@ import { assert, describe, test } from 'orca/testing'
 import { buildUsageView } from './aggregator.ts'
 import { buildCsvExport, buildMarkdownExport } from './export.ts'
 import { DEFAULT_SETTINGS, type UsageSnapshot } from './protocol.ts'
-import { parseAccountListJson } from './quotas.ts'
+import { fetchLiveQuotas, parseAccountListJson, sanitizeCliErrorMessage } from './quotas.ts'
 
 describe('parseAccountListJson', () => {
   test('extracts antigravity, codex and disconnected claude quotas without leaking emails or ids', () => {
@@ -73,6 +73,104 @@ describe('parseAccountListJson', () => {
     const claude = quotas.find((q) => q.id === 'claude')!
     assert.equal(claude.status, 'disconnected')
     assert.equal(claude.error, null)
+  })
+
+  test('sanitizeCliErrorMessage removes Command failed headers and OS paths', () => {
+    assert.equal(
+      sanitizeCliErrorMessage(
+        'Command failed: C:\\Users\\demo\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe account list --json '
+      ),
+      ''
+    )
+    assert.equal(
+      sanitizeCliErrorMessage(
+        'Command failed: /Users/demo/Applications/Orca.app/Contents/Resources/bin/orca account list --json\nError: IPC closed'
+      ),
+      'Error: IPC closed'
+    )
+  })
+
+  test('fetchLiveQuotas retries transient failures and formats path-free cached errors', async () => {
+    const store = new Map<string, string>()
+    const storage = {
+      async get(key: string) {
+        return store.has(key) ? store.get(key)! : null
+      },
+      async set(key: string, value: unknown) {
+        store.set(key, String(value))
+      },
+      async delete(key: string) {
+        store.delete(key)
+      },
+      async keys() {
+        return Array.from(store.keys())
+      },
+      onDidChange() {
+        return { dispose() {} }
+      }
+    }
+
+    const okJson = JSON.stringify({
+      ok: true,
+      result: {
+        rateLimits: {
+          codex: {
+            status: 'ok',
+            updatedAt: 1000,
+            session: { usedPercent: 12, windowMinutes: 300, resetsAt: 5000 },
+            weekly: { usedPercent: 40, windowMinutes: 10080, resetsAt: 9000 }
+          }
+        }
+      }
+    })
+
+    let calls = 0
+    const recovered = await fetchLiveQuotas(storage as never, 10_000, {
+      locale: 'ru',
+      retryDelaysMs: [1, 1],
+      runner: async () => {
+        calls++
+        if (calls < 3) {
+          throw new Error(
+            'Command failed: C:\\Users\\demo\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe account list --json '
+          )
+        }
+        return okJson
+      }
+    })
+    assert.equal(calls, 3)
+    assert.equal(recovered.error, null)
+    assert.equal(recovered.errorKind, null)
+    assert.equal(recovered.quotas.find((q) => q.id === 'codex')?.weekly?.usedPercent, 40)
+
+    const timeoutRes = await fetchLiveQuotas(storage as never, 20_000, {
+      locale: 'ru',
+      retryDelaysMs: [1],
+      runner: async () => {
+        const err = new Error(
+          'Command failed: C:\\Users\\demo\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe account list --json '
+        ) as NodeJS.ErrnoException
+        err.code = 'ETIMEDOUT'
+        throw err
+      }
+    })
+    assert.equal(timeoutRes.errorKind, 'cached_timeout')
+    assert.ok(timeoutRes.error && timeoutRes.error.includes('Показаны сохранённые квоты'))
+    assert.equal(timeoutRes.error?.includes('C:\\Users'), false)
+    assert.equal(timeoutRes.error?.includes('Command failed'), false)
+
+    const cliFailedRes = await fetchLiveQuotas(storage as never, 25_000, {
+      locale: 'en',
+      retryDelaysMs: [],
+      runner: async () => {
+        throw new Error(
+          'Command failed: C:\\Users\\demo\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe account list --json '
+        )
+      }
+    })
+    assert.equal(cliFailedRes.errorKind, 'cached_cli_failed')
+    assert.ok(cliFailedRes.error && cliFailedRes.error.includes('Orca CLI was busy or restarting'))
+    assert.equal(cliFailedRes.error?.includes('C:\\Users'), false)
   })
 })
 

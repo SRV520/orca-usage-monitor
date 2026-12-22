@@ -13,14 +13,17 @@ import {
   files,
   Grid,
   Heading,
+  IconButton,
   plugin,
   Progress,
   read,
   RelativeTime,
   Row,
   set,
+  settings,
   Spinner,
   Stack,
+  Switch,
   Table,
   Text,
   type PanelContext,
@@ -39,17 +42,42 @@ import {
   formatUsd,
   quotaBadgeLabel
 } from './format.ts'
-import { MESSAGES, resolveLocale, type UiLocale, type UiMessages } from './i18n.ts'
-import type {
-  PeriodKey,
-  ProviderFilter,
-  QuotaBucket,
-  QuotaGroupId,
-  UsageSnapshot
+import { formatQuotaErrorText, MESSAGES, resolveLocale, type UiLocale, type UiMessages } from './i18n.ts'
+import {
+  DEFAULT_SETTINGS,
+  type PeriodKey,
+  type ProviderFilter,
+  type ProviderId,
+  type QuotaBucket,
+  type QuotaGroupId,
+  type UsageSnapshot
 } from './protocol.ts'
 
 const PERIOD_KEYS: readonly PeriodKey[] = ['today', '7d', 'quota_week', '30d', 'all']
-const PROVIDER_KEYS: readonly ProviderFilter[] = ['all', 'antigravity', 'codex', 'claude']
+
+function getEnabledProviders(s: UsageSnapshot['settings'] | undefined): ProviderId[] {
+  const cfg = s ?? DEFAULT_SETTINGS
+  const enabled: ProviderId[] = []
+  if (cfg.showAntigravity) enabled.push('antigravity')
+  if (cfg.showCodex) enabled.push('codex')
+  if (cfg.showClaude) enabled.push('claude')
+  return enabled
+}
+
+function stripKnownQuotaErrorBase(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  for (const loc of ['en', 'ru'] as const) {
+    for (const msg of Object.values(MESSAGES[loc].quotaErrorTexts)) {
+      if (trimmed === msg) return null
+      if (trimmed.startsWith(`${msg} (`) && trimmed.endsWith(')')) {
+        return trimmed.slice(msg.length + 2, -1).trim() || null
+      }
+    }
+  }
+  return trimmed
+}
 
 // Persistent panel filters
 const periodAtom = atom<PeriodKey>('usage-monitor.period', '7d', { persist: 'plugin' })
@@ -60,6 +88,7 @@ const groupModelsAtom = atom<boolean>('usage-monitor.groupModels', true, { persi
 const snapshotAtom = atom<UsageSnapshot | null>(null)
 const loadingAtom = atom<boolean>(false)
 const refreshingAtom = atom<boolean>(false)
+const showSubsAtom = atom<boolean>(false)
 const loadErrorAtom = atom<string | null>(null)
 const exportErrorAtom = atom<string | null>(null)
 
@@ -68,22 +97,31 @@ const localeAtom = derived<UiLocale>(() => {
   return resolveLocale(snap?.settings.language, env.locale)
 })
 
+const effectiveProviderAtom = derived<ProviderFilter>(() => {
+  const raw = read(providerAtom)
+  const enabled = getEnabledProviders(read(snapshotAtom)?.settings)
+  if (raw !== 'all' && !enabled.includes(raw)) {
+    return 'all'
+  }
+  return raw
+})
+
 const viewAtom = derived(() => {
   const snap = read(snapshotAtom)
   if (!snap) return null
   const nowMs = snap.updatedAt > 0 ? snap.updatedAt : Date.now()
-  return buildUsageView(snap, read(periodAtom), read(providerAtom), nowMs, read(localeAtom), {
+  return buildUsageView(snap, read(periodAtom), read(effectiveProviderAtom), nowMs, read(localeAtom), {
     groupModels: read(groupModelsAtom)
   })
 })
 
 let requestSeq = 0
 
-async function loadSnapshot(mode: 'get' | 'refresh'): Promise<void> {
+async function loadSnapshot(mode: 'get' | 'refresh' | 'settings'): Promise<void> {
   const seq = ++requestSeq
   if (mode === 'refresh') {
     set(refreshingAtom, true)
-  } else if (!read(snapshotAtom)) {
+  } else if (mode === 'get' && !read(snapshotAtom)) {
     set(loadingAtom, true)
   }
   set(loadErrorAtom, null)
@@ -92,7 +130,9 @@ async function loadSnapshot(mode: 'get' | 'refresh'): Promise<void> {
     const snap =
       mode === 'refresh'
         ? await plugin.request('usage.refresh', { forceQuotas: true, locale: env.locale })
-        : await plugin.request('usage.getSnapshot')
+        : mode === 'settings'
+          ? await plugin.request('usage.refresh', { forceQuotas: false, locale: env.locale })
+          : await plugin.request('usage.getSnapshot')
     if (seq !== requestSeq) return
     set(snapshotAtom, snap)
   } catch (err) {
@@ -104,6 +144,38 @@ async function loadSnapshot(mode: 'get' | 'refresh'): Promise<void> {
       set(refreshingAtom, false)
     }
   }
+}
+
+async function toggleSubscription(
+  key: 'showAntigravity' | 'showCodex' | 'showClaude',
+  value: boolean
+): Promise<void> {
+  const snap = read(snapshotAtom)
+  if (snap) {
+    set(snapshotAtom, {
+      ...snap,
+      settings: {
+        ...snap.settings,
+        [key]: value
+      }
+    })
+  }
+  if (!value) {
+    const current = read(providerAtom)
+    if (
+      (key === 'showAntigravity' && current === 'antigravity') ||
+      (key === 'showCodex' && current === 'codex') ||
+      (key === 'showClaude' && current === 'claude')
+    ) {
+      set(providerAtom, 'all')
+    }
+  }
+  try {
+    await settings.set(key, value)
+  } catch (err) {
+    set(loadErrorAtom, err instanceof Error ? err.message : String(err))
+  }
+  void loadSnapshot('settings')
 }
 
 async function exportReport(kind: 'csv' | 'md'): Promise<void> {
@@ -132,6 +204,9 @@ export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     plugin.on('usage.changed', () => {
       void loadSnapshot('get')
+    }),
+    settings.onDidChange(() => {
+      void loadSnapshot('settings')
     })
   )
   void loadSnapshot('get')
@@ -276,12 +351,24 @@ export default function Panel() {
   const t = MESSAGES[locale]
   const view = read(viewAtom)
   const period = read(periodAtom)
-  const provider = read(providerAtom)
+  const provider = read(effectiveProviderAtom)
   const groupModels = read(groupModelsAtom)
+  const showSubs = read(showSubsAtom)
   const loading = read(loadingAtom)
   const refreshing = read(refreshingAtom)
   const loadError = read(loadErrorAtom)
   const exportError = read(exportErrorAtom)
+  const activeSettings = snap?.settings ?? DEFAULT_SETTINGS
+  const enabledProviders = getEnabledProviders(snap?.settings)
+  const providerFilterKeys: readonly ProviderFilter[] = ['all', ...enabledProviders]
+  const quotasWarningText =
+    snap && (snap.quotasError || snap.quotasErrorKind)
+      ? formatQuotaErrorText(
+          snap.quotasErrorKind,
+          stripKnownQuotaErrorBase(snap.quotasError),
+          locale
+        )
+      : null
   const nowMs = snap && snap.updatedAt > 0 ? snap.updatedAt : Date.now()
   const currentYear = new Date(nowMs).getFullYear()
 
@@ -320,16 +407,50 @@ export default function Panel() {
               </Text>
             )}
           </Stack>
-          <Button
-            size="xs"
-            variant="outline"
-            icon="refresh"
-            disabled={refreshing || loading}
-            onPress={() => void loadSnapshot('refresh')}
-          >
-            {refreshing ? t.refreshing : t.refresh}
-          </Button>
+          <Row gap="xs" align="center">
+            <IconButton
+              size="xs"
+              variant={showSubs ? 'solid' : 'ghost'}
+              tone={showSubs ? 'accent' : 'neutral'}
+              icon="settings"
+              label={t.subscriptionsToggleLabel}
+              tooltip={t.subscriptionsToggleLabel}
+              onPress={() => set(showSubsAtom, !showSubs)}
+            />
+            <Button
+              size="xs"
+              variant="outline"
+              icon="refresh"
+              disabled={refreshing || loading}
+              onPress={() => void loadSnapshot('refresh')}
+            >
+              {refreshing ? t.refreshing : t.refresh}
+            </Button>
+          </Row>
         </Row>
+
+        {showSubs ? (
+          <Box padding="sm" border radius="md" background="card" gap="xs">
+            <Text size="xs" weight="semibold">
+              {t.subscriptionsTitle}
+            </Text>
+            <Switch
+              label={t.subAntigravityLabel}
+              checked={activeSettings.showAntigravity}
+              onChange={(checked) => void toggleSubscription('showAntigravity', checked)}
+            />
+            <Switch
+              label={t.subCodexLabel}
+              checked={activeSettings.showCodex}
+              onChange={(checked) => void toggleSubscription('showCodex', checked)}
+            />
+            <Switch
+              label={t.subClaudeLabel}
+              checked={activeSettings.showClaude}
+              onChange={(checked) => void toggleSubscription('showClaude', checked)}
+            />
+          </Box>
+        ) : null}
 
         <Row gap="xs" wrap>
           {PERIOD_KEYS.map((key) => (
@@ -345,19 +466,21 @@ export default function Panel() {
           ))}
         </Row>
 
-        <Row gap="xs" wrap>
-          {PROVIDER_KEYS.map((key) => (
-            <Button
-              key={key}
-              size="xs"
-              variant={provider === key ? 'solid' : 'outline'}
-              tone={provider === key ? 'accent' : 'neutral'}
-              onPress={() => set(providerAtom, key)}
-            >
-              {t.providers[key]}
-            </Button>
-          ))}
-        </Row>
+        {enabledProviders.length >= 2 ? (
+          <Row gap="xs" wrap>
+            {providerFilterKeys.map((key) => (
+              <Button
+                key={key}
+                size="xs"
+                variant={provider === key ? 'solid' : 'outline'}
+                tone={provider === key ? 'accent' : 'neutral'}
+                onPress={() => set(providerAtom, key)}
+              >
+                {t.providers[key]}
+              </Button>
+            ))}
+          </Row>
+        ) : null}
       </Stack>
 
       {loadError ? (
@@ -372,9 +495,9 @@ export default function Panel() {
         </Callout>
       ) : null}
 
-      {snap?.quotasError ? (
+      {quotasWarningText ? (
         <Callout tone="warning" title={t.quotasErrorTitle} icon="warning">
-          {snap.quotasError}
+          {quotasWarningText}
         </Callout>
       ) : null}
 

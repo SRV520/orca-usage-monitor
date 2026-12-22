@@ -149,6 +149,50 @@ test('toggles effort grouping, displays daily budget, and exports CSV/MD via fil
   await view.unmount()
 })
 
+test('hides disabled provider filter buttons and toggles subscriptions inline', async () => {
+  const baseSnap = makeSnapshot(1_000_000, 'ru')
+  const host = mockHost({
+    settings: {
+      language: 'ru',
+      showAntigravity: true,
+      showCodex: true,
+      showClaude: true
+    },
+    requests: {
+      'usage.getSnapshot': () => ({
+        ...baseSnap,
+        settings: { ...baseSnap.settings, ...(host.data().settings as Partial<typeof baseSnap.settings>) }
+      }),
+      'usage.refresh': () => ({
+        ...baseSnap,
+        settings: { ...baseSnap.settings, ...(host.data().settings as Partial<typeof baseSnap.settings>) }
+      })
+    }
+  })
+
+  const view = await mount(panel, { host, locale: 'ru-RU' })
+  assert.ok(view.find({ text: 'Claude' }))
+
+  await view.press({ label: 'Отслеживаемые подписки' })
+  await view.toggle({ label: 'Claude Code (отдельная подписка)' })
+
+  assert.equal(host.data().settings.showClaude, false)
+  assert.equal(view.find({ text: 'Claude' }), null)
+  assert.equal(view.find({ text: 'не подключён' }), null)
+  assert.ok(view.find({ text: 'Codex' }))
+
+  // Turning off Codex as well leaves only Antigravity, so provider filter row hides completely
+  await view.toggle({ label: 'Codex (OpenAI)' })
+  assert.equal(host.data().settings.showCodex, false)
+  assert.equal(view.find({ text: 'Codex' }), null)
+  assert.equal(view.find({ text: 'Antigravity' }), null)
+
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
 test('renders English automatically for non-Russian locale and honors explicit language setting', async () => {
   const hostEn = mockHost({
     requests: {

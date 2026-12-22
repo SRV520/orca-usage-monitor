@@ -51,6 +51,15 @@ export interface QuotaWindow {
 
 export type QuotaStatus = 'ok' | 'disconnected' | 'unavailable' | 'error'
 
+export type QuotaErrorKind =
+  | 'cached_timeout'
+  | 'cached_cli_failed'
+  | 'cached_parse_error'
+  | 'unavailable_timeout'
+  | 'unavailable_cli_missing'
+  | 'unavailable_cli_failed'
+  | 'unavailable_parse_error'
+
 export interface QuotaBucket {
   id: QuotaGroupId
   provider: ProviderId
@@ -88,6 +97,7 @@ export interface UsageSnapshot {
   updatedAt: number
   quotasUpdatedAt: number
   quotasError: string | null
+  quotasErrorKind?: QuotaErrorKind | null
   quotas: QuotaBucket[]
   dailyBuckets: DailyModelBucket[]
   recentBuckets: RecentModelBucket[]

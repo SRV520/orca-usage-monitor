@@ -179,7 +179,8 @@ const EMPTY_SNAPSHOT: UsageSnapshot = {
 
 const UNPRICED_AND_ERRORS_SNAPSHOT: UsageSnapshot = {
   ...LOADED_EN,
-  quotasError: 'Cached quotas (timeout)',
+  quotasError: null,
+  quotasErrorKind: 'cached_timeout',
   customPricingError: 'JSON error in customPricingJson: Unexpected token }',
   dailyBuckets: [
     {

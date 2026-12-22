@@ -10,6 +10,7 @@ A lightweight, **100% local** Orca plugin (`trusted-worker` + native `"ui": "com
 - **Effort-level grouping** in "By model" (collapses `high` / `medium` / `low` / `xhigh` / `tiered-*` variants into one card with a toggle button to expand);
 - **Daily budget target (`dailyBudgetUsd`)** with progress bar and threshold highlights in the summary card and bottom status bar pill;
 - **One-click CSV & Markdown export** for the selected period using Orca's native save dialog (`files.saveAs`, no extra capabilities);
+- **Inline subscription toggles & startup resilience** — toggle Antigravity, Codex, and standalone Claude Code directly from the panel header (`⚙`), hide disabled providers completely from filters and quota cards, and automatically retry `orca account list --json` after Orca updates/restarts (with path-free RU/EN error messages and background self-healing on panel open);
 - **100% weekly quota equivalent** when both weekly tokens and `usedPercent > 0` are available (excluding quota-exempt `codex-auto-review`);
 - **Automatic EN / RU localization** following Orca's UI language (or overridden in plugin settings);
 - **Zero external network calls** and **zero runtime npm dependencies**. All personal identifiers (`email`, `accountId`, `providerAccountId`, `subject`) returned by Orca CLI are stripped immediately and never stored or displayed.
@@ -92,7 +93,7 @@ orca plugin install srv520.usage-monitor --json
 
 ### Direct from GitHub
 ```bash
-orca plugin install SRV520/orca-usage-monitor@v0.1.1 --json
+orca plugin install SRV520/orca-usage-monitor@v0.1.2 --json
 ```
 
 ## Development
@@ -121,6 +122,7 @@ npm run inspect    # orca plugin inspect . --json
 - Группировка уровней effort (`high` / `medium` / `low` / `xhigh` / `tiered-*`) в одну карточку модели с кнопкой разворота «По уровням».
 - Ориентир дневного бюджета (`dailyBudgetUsd`) с прогресс-баром и подсветкой в сводке и статус-баре.
 - Экспорт сводки, моделей и таблицы по дням за выбранный период в **CSV** (UTF-8 BOM) и **Markdown** через штатный диалог сохранения Orca (`files.saveAs`, без новых разрешений).
+- Переключатели отслеживаемых подписок прямо в шапке панели (`⚙`) с полным скрытием отключённых провайдеров, защитой от сбоев при перезапуске/обновлении Orca (отложенный старт, авто-повторы, самолечение при открытии панели) и чистыми RU/EN ошибками без системных путей.
 - Автоматический выбор языка **RU / EN** по языку интерфейса Orca (или вручную в настройке `language`).
 - **Никаких внешних сетевых запросов** и runtime npm-зависимостей.
 
@@ -130,7 +132,7 @@ npm run inspect    # orca plugin inspect . --json
 ```bash
 orca plugin install srv520.usage-monitor --json
 # или напрямую из GitHub:
-orca plugin install SRV520/orca-usage-monitor@v0.1.1 --json
+orca plugin install SRV520/orca-usage-monitor@v0.1.2 --json
 ```
 
 ## License

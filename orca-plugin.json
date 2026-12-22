@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "usage-monitor",
   "name": "Usage & Quota Monitor",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Local-only sidebar panel and status bar pill showing live 5h/weekly quotas, token breakdown, and API cost for Antigravity, Codex, and Claude Code. Zero network calls.",
   "author": {
     "name": "SRV520",

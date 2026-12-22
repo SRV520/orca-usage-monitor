@@ -11,9 +11,9 @@ Local-only Orca plugin (`trusted-worker` + native `"ui": "components"` panel + o
 - `src/aggregator.ts` / `src/format.ts` — period aggregation (`today`, `7d`, `quota_week`, `30d`, `all`), effort-level grouping, cache share, 100% weekly quota equivalent (excluding `codex-auto-review`), daily budget progress, and formatting.
 - `src/export.ts` — pure CSV (UTF-8 BOM) and Markdown report generators saved via Orca `files.saveAs`.
 - `src/scanner.ts` — cross-platform log discovery (Windows, running WSL distros without booting stopped VMs, macOS, Linux, standalone Antigravity IDE, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_CONFIG_HOME`, `extraLogFolders`) with sharded incremental cache in `orca.storage`.
-- `src/quotas.ts` — local `orca account list --json` reader that strips all account identifiers (`email`, `accountId`, `providerAccountId`, `subject`).
-- `src/worker.ts` — Node worker handling panel requests, auto-refresh timer, settings changes, and `statusBar.update`.
-- `src/panel.tsx` — native Orca components sidebar panel (no DOM tags, no React hooks, no build step).
+- `src/quotas.ts` — local `orca account list --json` reader with 30s timeout, retry backoff, path-free error sanitization, and stripping of all account identifiers (`email`, `accountId`, `providerAccountId`, `subject`).
+- `src/worker.ts` — Node worker handling panel requests (queued refresh on settings change, background self-healing on quota errors), 6s deferred boot refresh, auto-refresh timer, and `statusBar.update`.
+- `src/panel.tsx` — native Orca components sidebar panel (no DOM tags, no React hooks, no build step) with inline subscription toggles (`showAntigravity`, `showCodex`, `showClaude`) and dynamic provider filter hiding.
 - `src/panel.check.ts` — mock check scenarios (`loadedEn`, `loadedRu`, `empty`, `unpricedAndErrors`).
 
 ## Checks

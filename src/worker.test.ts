@@ -248,3 +248,39 @@ test('worker formats daily budget in status bar pill and escalates tone to dange
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('worker queues refresh on settings change without losing updated flags', async () => {
+  const host = mockHost({
+    settings: {
+      language: 'ru',
+      showStatusBar: false,
+      showAntigravity: true,
+      showCodex: false,
+      showClaude: true,
+      includeStandaloneAntigravity: false,
+      scanWsl: false,
+      quotaRefreshMinutes: 0,
+      dailyBudgetUsd: 0,
+      customPricingJson: '',
+      extraLogFolders: ''
+    },
+    results: {
+      'statusBar.update': { ok: true }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const first = await worker.request('usage.getSnapshot')
+  assert.equal(first.settings.showClaude, true)
+
+  await host.respond('settings.get', {
+    settings: {
+      ...(host.data().settings as Record<string, unknown>),
+      showClaude: false
+    }
+  })
+  const second = await worker.request('usage.refresh', { forceQuotas: false, locale: 'ru-RU' })
+  assert.equal(second.settings.showClaude, false)
+  assert.equal(second.settings.showAntigravity, true)
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
