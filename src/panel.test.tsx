@@ -193,6 +193,38 @@ test('hides disabled provider filter buttons and toggles subscriptions inline', 
   await view.unmount()
 })
 
+test('ignores stale usage.changed events and reloads only when updatedAt advances', async () => {
+  let getCalls = 0
+  let current = makeSnapshot(1_000_000, 'ru')
+  const host = mockHost({
+    requests: {
+      'usage.getSnapshot': () => {
+        getCalls++
+        return current
+      },
+      'usage.refresh': () => current
+    }
+  })
+
+  const view = await mount(panel, { host, locale: 'ru-RU' })
+  assert.equal(getCalls, 1)
+
+  await view.post('usage.changed', { updatedAt: NOW })
+  assert.equal(getCalls, 1)
+
+  await view.post('usage.changed', { updatedAt: NOW - 1000 })
+  assert.equal(getCalls, 1)
+
+  current = { ...current, updatedAt: NOW + 60_000 }
+  await view.post('usage.changed', { updatedAt: NOW + 60_000 })
+  assert.equal(getCalls, 2)
+
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
 test('renders English automatically for non-Russian locale and honors explicit language setting', async () => {
   const hostEn = mockHost({
     requests: {

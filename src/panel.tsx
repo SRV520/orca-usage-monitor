@@ -202,11 +202,16 @@ async function exportReport(kind: 'csv' | 'md'): Promise<void> {
 
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
-    plugin.on('usage.changed', () => {
+    plugin.on('usage.changed', (ev) => {
+      const current = read(snapshotAtom)
+      if (
+        current &&
+        typeof ev?.updatedAt === 'number' &&
+        ev.updatedAt <= current.updatedAt
+      ) {
+        return
+      }
       void loadSnapshot('get')
-    }),
-    settings.onDidChange(() => {
-      void loadSnapshot('settings')
     })
   )
   void loadSnapshot('get')
@@ -399,7 +404,7 @@ export default function Panel() {
             <Heading level={2}>{t.panelTitle}</Heading>
             {snap && snap.updatedAt > 0 ? (
               <Text size="xs" muted>
-                {t.updatedLabel} <RelativeTime at={snap.updatedAt} muted />
+                {t.updatedLabel} <RelativeTime at={snap.updatedAt} format="long" muted />
               </Text>
             ) : (
               <Text size="xs" muted>

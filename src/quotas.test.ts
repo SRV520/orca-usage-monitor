@@ -172,6 +172,90 @@ describe('parseAccountListJson', () => {
     assert.ok(cliFailedRes.error && cliFailedRes.error.includes('Orca CLI was busy or restarting'))
     assert.equal(cliFailedRes.error?.includes('C:\\Users'), false)
   })
+
+  test('preserves recent ok Antigravity quotas during cold-boot warmup and flags warmingProviders', async () => {
+    const now = Date.UTC(2026, 11, 25, 13, 0, 0)
+    const store = new Map<string, string>()
+    store.set(
+      'quotas:v1',
+      JSON.stringify({
+        updatedAt: now - 5 * 60_000,
+        quotas: [
+          {
+            id: 'agy-gemini',
+            provider: 'antigravity',
+            label: 'Antigravity · Gemini',
+            shortLabel: 'AGY Gemini',
+            status: 'ok',
+            session: { usedPercent: 0, windowMinutes: 300, resetsAt: now + 3600_000, resetDescription: null },
+            weekly: { usedPercent: 1, windowMinutes: 10080, resetsAt: now + 86400_000, resetDescription: null },
+            updatedAt: now - 5 * 60_000,
+            error: null
+          },
+          {
+            id: 'agy-3p',
+            provider: 'antigravity',
+            label: 'Antigravity · Claude/GPT',
+            shortLabel: 'AGY Claude/GPT',
+            status: 'ok',
+            session: { usedPercent: 0, windowMinutes: 300, resetsAt: null, resetDescription: null },
+            weekly: { usedPercent: 3, windowMinutes: 10080, resetsAt: now + 86400_000, resetDescription: null },
+            updatedAt: now - 5 * 60_000,
+            error: null
+          }
+        ]
+      })
+    )
+    const storage = {
+      async get(key: string) {
+        return store.has(key) ? store.get(key)! : null
+      },
+      async set(key: string, value: unknown) {
+        store.set(key, String(value))
+      },
+      async delete(key: string) {
+        store.delete(key)
+      },
+      async keys() {
+        return Array.from(store.keys())
+      },
+      onDidChange() {
+        return { dispose() {} }
+      }
+    }
+
+    const warmupJson = JSON.stringify({
+      ok: true,
+      result: {
+        rateLimits: {
+          antigravity: {
+            status: 'unavailable',
+            updatedAt: 0,
+            buckets: [],
+            error: null
+          },
+          codex: {
+            status: 'ok',
+            updatedAt: now,
+            session: { usedPercent: 2, windowMinutes: 300, resetsAt: now + 3600_000 },
+            weekly: { usedPercent: 65, windowMinutes: 10080, resetsAt: now + 86400_000 }
+          }
+        }
+      }
+    })
+
+    const res = await fetchLiveQuotas(storage as never, now, {
+      locale: 'ru',
+      retryDelaysMs: [],
+      runner: async () => warmupJson
+    })
+    assert.equal(res.error, null)
+    assert.deepEqual(res.warmingProviders, ['antigravity'])
+    assert.equal(res.quotas.find((q) => q.id === 'agy-gemini')?.status, 'ok')
+    assert.equal(res.quotas.find((q) => q.id === 'agy-gemini')?.weekly?.usedPercent, 1)
+    assert.equal(res.quotas.find((q) => q.id === 'agy-3p')?.weekly?.usedPercent, 3)
+    assert.equal(res.quotas.find((q) => q.id === 'codex')?.weekly?.usedPercent, 65)
+  })
 })
 
 describe('buildUsageView', () => {

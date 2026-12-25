@@ -284,3 +284,68 @@ test('worker queues refresh on settings change without losing updated flags', as
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
+
+test('scanner folds recentBuckets into compact hourly windows', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-monitor-hourly-'))
+  try {
+    const agyLogDir = path.join(tmpDir, 'agy', 's1', 'brain', 'b1', '.system_generated', 'logs')
+    fs.mkdirSync(agyLogDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(agyLogDir, 'transcript.jsonl'),
+      [
+        JSON.stringify({
+          created_at: '2026-12-25T10:05:00Z',
+          model: 'gemini-4-neon-high',
+          input_tokens: 1000,
+          cache_read_tokens: 2000,
+          output_tokens: 100
+        }),
+        JSON.stringify({
+          created_at: '2026-12-25T10:20:00Z',
+          model: 'gemini-4-neon-high',
+          input_tokens: 3000,
+          cache_read_tokens: 4000,
+          output_tokens: 200
+        })
+      ].join('\n') + '\n'
+    )
+
+    const store = new Map<string, string>()
+    const storage = {
+      async get(key: string) {
+        return store.has(key) ? store.get(key)! : null
+      },
+      async set(key: string, value: unknown) {
+        store.set(key, String(value))
+      },
+      async delete(key: string) {
+        store.delete(key)
+      },
+      async keys() {
+        return Array.from(store.keys())
+      },
+      onDidChange() {
+        return { dispose() {} }
+      }
+    }
+
+    const res = await scanLocalUsage({
+      storage: storage as never,
+      settings: { ...DEFAULT_SETTINGS },
+      nowMs: Date.UTC(2026, 11, 25, 12, 0, 0),
+      roots: {
+        antigravity: [path.join(tmpDir, 'agy')],
+        antigravityBrain: [],
+        codex: [],
+        claude: []
+      }
+    })
+    assert.equal(res.recentBuckets.length, 1)
+    assert.equal(res.recentBuckets[0].epochMin % 60, 0)
+    assert.equal(res.recentBuckets[0].tokens.input, 4000)
+    assert.equal(res.recentBuckets[0].tokens.cacheRead, 6000)
+    assert.equal(res.recentBuckets[0].tokens.output, 300)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

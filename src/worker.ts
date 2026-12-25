@@ -1,24 +1,35 @@
 // Node worker for usage-monitor.
 // Loaded by Orca without a build step; persistent cache lives in orca.storage.
 import type { OrcaWorkerApi } from 'orca/worker'
-import { buildUsageView } from './aggregator.ts'
+import { buildUsageView, isProviderEnabled } from './aggregator.ts'
 import { formatBudgetTarget, formatPercent, formatUsd, quotaBadgeLabel } from './format.ts'
 import { formatQuotaErrorText, MESSAGES, resolveLocale } from './i18n.ts'
 import { parseCustomPricing } from './pricing.ts'
 import {
   DEFAULT_SETTINGS,
   type PluginSettingsView,
+  type ProviderId,
   type UsageSnapshot
 } from './protocol.ts'
-import { createDefaultQuotas, fetchLiveQuotas, sanitizeCliErrorMessage } from './quotas.ts'
+import {
+  createDefaultQuotas,
+  fetchLiveQuotas,
+  readCachedQuotas,
+  sanitizeCliErrorMessage
+} from './quotas.ts'
 import { scanLocalUsage } from './scanner.ts'
 
 const STATUS_BAR_ITEM_ID = 'quota-pill'
 const BOOT_REFRESH_DELAY_MS = 6_000
+const COLD_QUOTA_FETCH_DELAY_MS = 50
 const SELF_HEAL_COOLDOWN_MS = 10_000
+const WARMUP_RETRY_DELAYS_MS = [5_000, 10_000, 20_000] as const
 
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 let bootTimer: ReturnType<typeof setTimeout> | null = null
+let coldQuotaTimer: ReturnType<typeof setTimeout> | null = null
+let warmupTimer: ReturnType<typeof setTimeout> | null = null
+let warmupAttempt = 0
 let activeOrca: OrcaWorkerApi | null = null
 let lastSnapshot: UsageSnapshot | null = null
 let inFlight: Promise<UsageSnapshot> | null = null
@@ -204,11 +215,90 @@ function configureAutoRefresh(orca: OrcaWorkerApi, minutes: number): void {
   }
 }
 
+function scheduleWarmupRetryIfNeeded(
+  orca: OrcaWorkerApi,
+  warmingProviders: readonly ProviderId[] | undefined,
+  settings: PluginSettingsView
+): void {
+  if (warmupTimer) {
+    clearTimeout(warmupTimer)
+    warmupTimer = null
+  }
+  const needsRetry = Boolean(warmingProviders?.some((p) => isProviderEnabled(p, settings)))
+  if (!needsRetry) {
+    warmupAttempt = 0
+    return
+  }
+  if (warmupAttempt >= WARMUP_RETRY_DELAYS_MS.length) return
+  const delayMs = WARMUP_RETRY_DELAYS_MS[warmupAttempt++]
+  warmupTimer = setTimeout(() => {
+    warmupTimer = null
+    if (!activeOrca) return
+    void refreshSnapshot(activeOrca, true, false).then((snap) => {
+      if (activeOrca) {
+        activeOrca.panels.post('usage.changed', { updatedAt: snap.updatedAt })
+      }
+    })
+  }, delayMs)
+  if (typeof warmupTimer.unref === 'function') {
+    warmupTimer.unref()
+  }
+}
+
+async function buildFastInitialSnapshot(orca: OrcaWorkerApi): Promise<UsageSnapshot> {
+  const nowMs = Date.now()
+  const settings = await readSettings(orca)
+  configureAutoRefresh(orca, settings.quotaRefreshMinutes)
+  const locale = getEffectiveLocale(settings.language)
+  const { error: customPricingError } = parseCustomPricing(settings.customPricingJson, locale)
+
+  const [scanRes, cached] = await Promise.all([
+    scanLocalUsage({ storage: orca.storage, settings, nowMs }).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err)
+      orca.log(`Log scan failed: ${msg}`)
+      return {
+        dailyBuckets: [],
+        recentBuckets: [],
+        scanStats: {
+          antigravity: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 },
+          codex: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 },
+          claude: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 }
+        },
+        warnings: [`Log scan failed: ${msg}`]
+      }
+    }),
+    readCachedQuotas(orca.storage)
+  ])
+
+  const snapshot: UsageSnapshot = {
+    updatedAt: nowMs,
+    quotasUpdatedAt: cached?.updatedAt ?? 0,
+    quotasError: null,
+    quotasErrorKind: null,
+    quotas: cached?.quotas ?? createDefaultQuotas(nowMs),
+    dailyBuckets: scanRes.dailyBuckets,
+    recentBuckets: scanRes.recentBuckets,
+    settings,
+    customPricingError,
+    scanStats: scanRes.scanStats,
+    warnings: scanRes.warnings
+  }
+  if (!lastSnapshot) {
+    lastSnapshot = snapshot
+  }
+  await updateStatusBar(orca, snapshot)
+  return snapshot
+}
+
 async function refreshSnapshot(
   orca: OrcaWorkerApi,
   forceQuotas: boolean,
   isManual = false
 ): Promise<UsageSnapshot> {
+  if (coldQuotaTimer) {
+    clearTimeout(coldQuotaTimer)
+    coldQuotaTimer = null
+  }
   if (inFlight) {
     queuedRefresh = {
       forceQuotas: (queuedRefresh?.forceQuotas ?? false) || forceQuotas,
@@ -231,6 +321,7 @@ async function refreshSnapshot(
 
     const locale = getEffectiveLocale(settings.language)
     const { error: customPricingError } = parseCustomPricing(settings.customPricingJson, locale)
+    const shouldFetchQuotas = forceQuotas || !lastSnapshot
 
     const [scanRes, quotasRes] = await Promise.all([
       scanLocalUsage({ storage: orca.storage, settings, nowMs }).catch((err) => {
@@ -247,7 +338,7 @@ async function refreshSnapshot(
           warnings: [`Log scan failed: ${msg}`]
         }
       }),
-      forceQuotas || !lastSnapshot
+      shouldFetchQuotas
         ? fetchLiveQuotas(orca.storage, nowMs, {
             locale,
             retryDelaysMs: isManual ? [2_000] : [3_000, 8_000]
@@ -259,16 +350,22 @@ async function refreshSnapshot(
               updatedAt: 0,
               errorKind: 'unavailable_cli_failed' as const,
               detail: detail || null,
-              error: formatQuotaErrorText('unavailable_cli_failed', detail || null, locale)
+              error: formatQuotaErrorText('unavailable_cli_failed', detail || null, locale),
+              warmingProviders: undefined
             }
           })
         : Promise.resolve({
-            quotas: lastSnapshot.quotas,
-            updatedAt: lastSnapshot.quotasUpdatedAt,
-            errorKind: lastSnapshot.quotasErrorKind ?? null,
-            error: lastSnapshot.quotasError
+            quotas: lastSnapshot!.quotas,
+            updatedAt: lastSnapshot!.quotasUpdatedAt,
+            errorKind: lastSnapshot!.quotasErrorKind ?? null,
+            error: lastSnapshot!.quotasError,
+            warmingProviders: undefined
           })
     ])
+
+    if (shouldFetchQuotas) {
+      scheduleWarmupRetryIfNeeded(orca, quotasRes.warmingProviders, settings)
+    }
 
     const snapshot: UsageSnapshot = {
       updatedAt: nowMs,
@@ -298,6 +395,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   lastSnapshot = null
   queuedRefresh = null
   lastHealAttemptAt = 0
+  warmupAttempt = 0
   currentIntervalMinutes = -1
   lastClientLocale = undefined
 
@@ -314,7 +412,25 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       return lastSnapshot
     }
-    return refreshSnapshot(orca, true, false)
+    if (inFlight) {
+      return inFlight
+    }
+    const fast = await buildFastInitialSnapshot(orca)
+    if (activeOrca && !coldQuotaTimer) {
+      coldQuotaTimer = setTimeout(() => {
+        coldQuotaTimer = null
+        if (!activeOrca) return
+        void refreshSnapshot(activeOrca, true, false).then((fresh) => {
+          if (activeOrca) {
+            activeOrca.panels.post('usage.changed', { updatedAt: fresh.updatedAt })
+          }
+        })
+      }, COLD_QUOTA_FETCH_DELAY_MS)
+      if (typeof coldQuotaTimer.unref === 'function') {
+        coldQuotaTimer.unref()
+      }
+    }
+    return fast
   })
 
   orca.panels.handle('usage.refresh', async (input) => {
@@ -351,6 +467,14 @@ export function deactivate(): void {
     clearTimeout(bootTimer)
     bootTimer = null
   }
+  if (coldQuotaTimer) {
+    clearTimeout(coldQuotaTimer)
+    coldQuotaTimer = null
+  }
+  if (warmupTimer) {
+    clearTimeout(warmupTimer)
+    warmupTimer = null
+  }
   if (refreshTimer) {
     clearInterval(refreshTimer)
     refreshTimer = null
@@ -362,6 +486,7 @@ export function deactivate(): void {
   inFlight = null
   queuedRefresh = null
   lastHealAttemptAt = 0
+  warmupAttempt = 0
   currentIntervalMinutes = -1
   lastClientLocale = undefined
 }

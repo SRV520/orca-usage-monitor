@@ -26,6 +26,41 @@ export interface QuotasResult {
   error: string | null
   errorKind?: QuotaErrorKind | null
   detail?: string | null
+  warmingProviders?: readonly QuotaBucket['provider'][]
+}
+
+const WARMUP_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000
+
+/**
+ * During Orca cold-boot warmup, `orca account list --json` can return `ok: true`
+ * while one provider still has `{ status: 'unavailable', updatedAt: 0, error: null }`.
+ * Preserve recent `'ok'` cached buckets for those providers and report them for follow-up polling.
+ */
+export function mergeWarmupQuotas(
+  fresh: readonly QuotaBucket[],
+  cached: readonly QuotaBucket[] | null,
+  nowMs: number
+): { quotas: QuotaBucket[]; warmingProviders: QuotaBucket['provider'][] } {
+  const cachedById = new Map<QuotaGroupId, QuotaBucket>()
+  for (const c of cached ?? []) {
+    cachedById.set(c.id, c)
+  }
+  const warmingSet = new Set<QuotaBucket['provider']>()
+  const quotas = fresh.map((b) => {
+    if (b.updatedAt === 0 && b.error === null && b.status !== 'ok') {
+      warmingSet.add(b.provider)
+      const prev = cachedById.get(b.id)
+      if (
+        prev &&
+        prev.status === 'ok' &&
+        (prev.updatedAt <= 0 || nowMs - prev.updatedAt <= WARMUP_CACHE_MAX_AGE_MS)
+      ) {
+        return prev
+      }
+    }
+    return b
+  })
+  return { quotas, warmingProviders: Array.from(warmingSet) }
 }
 
 export interface FetchQuotasOptions {
@@ -448,14 +483,17 @@ export async function fetchLiveQuotas(
       }
 
       try {
-        const quotas = parseAccountListJson(stdout, nowMs)
-        await storage.set(QUOTAS_STORAGE_KEY, JSON.stringify({ updatedAt: nowMs, quotas }))
+        const parsedQuotas = parseAccountListJson(stdout, nowMs)
+        const prevCached = await readCachedQuotas(storage)
+        const merged = mergeWarmupQuotas(parsedQuotas, prevCached?.quotas ?? null, nowMs)
+        await storage.set(QUOTAS_STORAGE_KEY, JSON.stringify({ updatedAt: nowMs, quotas: merged.quotas }))
         return {
-          quotas,
+          quotas: merged.quotas,
           updatedAt: nowMs,
           error: null,
           errorKind: null,
-          detail: null
+          detail: null,
+          warmingProviders: merged.warmingProviders
         }
       } catch (err) {
         sawNonEnoent = true

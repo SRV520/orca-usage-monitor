@@ -32,7 +32,7 @@ export interface DailyModelBucket {
 }
 
 export interface RecentModelBucket {
-  /** UTC epoch minute (Math.floor(timestampMs / 60_000)) for exact quota-week windows. */
+  /** Hour-floored UTC epoch minute (Math.floor(timestampMs / 3_600_000) * 60) for compact quota-week windows. */
   epochMin: number
   /** Local date YYYY-MM-DD. */
   date: string

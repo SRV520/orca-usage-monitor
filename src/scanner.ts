@@ -30,7 +30,7 @@ import {
 const CACHE_PREFIX = 'scanCache:v1'
 const CACHE_INDEX_KEY = `${CACHE_PREFIX}:index`
 const MAX_SHARD_CHARS = 180_000
-const RECENT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000
+const RECENT_WINDOW_MS = 8 * 24 * 60 * 60 * 1000
 const WSL_CACHE_TTL_MS = 60_000
 
 let cachedWslDistros: { at: number; distros: string[] } | null = null
@@ -413,7 +413,7 @@ function packAggregatedRecords(records: readonly ParsedUsageRecord[], recentCuto
     addTokenTotals(dEntry.tokens, r.tokens)
 
     if (r.timestampMs >= recentCutoffMs) {
-      const epochMin = Math.floor(r.timestampMs / 60_000)
+      const epochMin = Math.floor(r.timestampMs / 3_600_000) * 60
       const rKey = `${epochMin}\t${date}\t${r.quotaGroup}\t${model}`
       let rEntry = recentMap.get(rKey)
       if (!rEntry) {
@@ -564,10 +564,11 @@ function addToRecentMap(
   model: string,
   tokens: TokenTotals
 ): void {
-  const key = `${epochMin}\t${date}\t${provider}\t${quotaGroup}\t${model}`
+  const hourMin = Math.floor(epochMin / 60) * 60
+  const key = `${hourMin}\t${date}\t${provider}\t${quotaGroup}\t${model}`
   let entry = recentMap.get(key)
   if (!entry) {
-    entry = { epochMin, date, provider, quotaGroup, model, tokens: emptyTokenTotals() }
+    entry = { epochMin: hourMin, date, provider, quotaGroup, model, tokens: emptyTokenTotals() }
     recentMap.set(key, entry)
   }
   addTokenTotals(entry.tokens, tokens)
@@ -809,7 +810,7 @@ export async function scanLocalUsage(options: {
         if (r.timestampMs >= recentCutoffMs) {
           addToRecentMap(
             recentMap,
-            Math.floor(r.timestampMs / 60_000),
+            Math.floor(r.timestampMs / 3_600_000) * 60,
             date,
             'claude',
             'claude',

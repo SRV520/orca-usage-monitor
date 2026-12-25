@@ -156,10 +156,10 @@ function resolveQuotaWeekStartMin(
     const windowMs = (weekly.windowMinutes > 0 ? weekly.windowMinutes : 10080) * 60_000
     const startMs = weekly.resetsAt - windowMs
     if (startMs <= nowMs) {
-      return Math.floor(startMs / 60_000)
+      return Math.floor(startMs / 3_600_000) * 60
     }
   }
-  return Math.floor(startOfLocalWeekMs(nowMs) / 60_000)
+  return Math.floor(startOfLocalWeekMs(nowMs) / 3_600_000) * 60
 }
 
 function cachePercentOf(tokens: TokenTotals): number {
