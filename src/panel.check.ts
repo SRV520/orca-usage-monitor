@@ -1,7 +1,7 @@
 // Mock check scenarios for `orca plugin check` and `orca plugin shot --scenario <name>`.
 // Contains only synthetic demo data.
 import { defineCheck } from 'orca/testing'
-import { DEFAULT_SETTINGS, type UsageSnapshot } from './protocol.ts'
+import { createEmptyScanStats, DEFAULT_SETTINGS, type UsageSnapshot } from './protocol.ts'
 
 const NOW = Date.UTC(2026, 11, 18, 14, 22, 0)
 const MINUTE = 60_000
@@ -63,6 +63,7 @@ const LOADED_EN: UsageSnapshot = {
   customPricingError: null,
   warnings: [],
   scanStats: {
+    ...createEmptyScanStats(),
     antigravity: { filesScanned: 12, filesFromCache: 11, filesUpdated: 1, skippedLines: 0 },
     codex: { filesScanned: 24, filesFromCache: 23, filesUpdated: 1, skippedLines: 0 },
     claude: { filesScanned: 18, filesFromCache: 18, filesUpdated: 0, skippedLines: 0 }
@@ -134,7 +135,30 @@ const LOADED_EN: UsageSnapshot = {
 
 const LOADED_RU: UsageSnapshot = {
   ...LOADED_EN,
-  settings: { ...DEFAULT_SETTINGS, language: 'ru', dailyBudgetUsd: 25 }
+  settings: { ...DEFAULT_SETTINGS, language: 'ru', dailyBudgetUsd: 25 },
+  quotas: LOADED_EN.quotas.map((q) =>
+    q.id === 'agy-gemini' && q.weekly
+      ? {
+          ...q,
+          weekly: {
+            ...q.weekly,
+            usedPercent: 3,
+            midWindowResetAt: NOW - 3 * HOUR
+          }
+        }
+      : q
+  ),
+  recentBuckets: [
+    ...LOADED_EN.recentBuckets,
+    {
+      epochMin: Math.floor((NOW - 24 * HOUR) / MINUTE),
+      date: '2026-12-17',
+      provider: 'antigravity',
+      quotaGroup: 'agy-gemini',
+      model: 'gemini-4-neon-high',
+      tokens: { input: 2_000_000, cacheRead: 12_000_000, cacheWrite: 0, output: 100_000, reasoning: 0, steps: 40 }
+    }
+  ]
 }
 
 const EMPTY_SNAPSHOT: UsageSnapshot = {
@@ -144,11 +168,7 @@ const EMPTY_SNAPSHOT: UsageSnapshot = {
   settings: { ...DEFAULT_SETTINGS, language: 'en' },
   customPricingError: null,
   warnings: [],
-  scanStats: {
-    antigravity: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 },
-    codex: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 },
-    claude: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 }
-  },
+  scanStats: createEmptyScanStats(),
   quotas: [
     {
       id: 'agy-gemini',

@@ -12,6 +12,7 @@ import {
 } from './pricing.ts'
 import {
   addTokenTotals,
+  bucketQuotaGroup,
   emptyTokenTotals,
   sumAllTokens,
   type DailyModelBucket,
@@ -26,6 +27,8 @@ import {
   type UsageSnapshot
 } from './protocol.ts'
 
+export const LOW_SAMPLE_QUOTA_PERCENT = 10
+
 export interface ModelRowView {
   key: string
   provider: ProviderId
@@ -39,6 +42,7 @@ export interface ModelRowView {
   costUsd: number | null
   estimated: boolean
   unknownPricing: boolean
+  hasUnpriced: boolean
 }
 
 export interface DailyRowView {
@@ -54,6 +58,9 @@ export interface QuotaEquivalentView {
   quotaGroup: QuotaGroupId
   label: string
   usedPercent: number
+  accountCount: number
+  lowSample: boolean
+  resetAdjusted: boolean
   weekTokens: number
   weekCostUsd: number | null
   weekEstimated: boolean
@@ -133,7 +140,27 @@ export function isProviderEnabled(provider: ProviderId, settings: PluginSettings
       return settings.showCodex
     case 'claude':
       return settings.showClaude
+    case 'opencode':
+      return settings.showOpenCode
+    case 'gemini':
+      return settings.showGeminiCli
   }
+}
+
+export function isProviderRelevantForUi(provider: ProviderId, snapshot: UsageSnapshot): boolean {
+  if (!isProviderEnabled(provider, snapshot.settings)) return false
+  if (provider === 'antigravity' || provider === 'codex' || provider === 'claude') {
+    return true
+  }
+  const hasActiveOrErrorQuota = snapshot.quotas.some(
+    (q) => q.provider === provider && (q.status === 'ok' || q.status === 'error')
+  )
+  if (hasActiveOrErrorQuota) return true
+  const scannedFiles = snapshot.scanStats?.[provider]?.filesScanned ?? 0
+  if (scannedFiles > 0) return true
+  if (snapshot.dailyBuckets.some((b) => b.provider === provider)) return true
+  if (snapshot.recentBuckets.some((b) => b.provider === provider)) return true
+  return false
 }
 
 function matchesFilter(
@@ -145,12 +172,7 @@ function matchesFilter(
   return filter === 'all' || filter === provider
 }
 
-function resolveQuotaWeekStartMin(
-  quotaGroup: QuotaGroupId,
-  quotasById: Map<QuotaGroupId, QuotaBucket>,
-  nowMs: number
-): number {
-  const bucket = quotasById.get(quotaGroup)
+function resolveScheduledBucketStartMin(bucket: QuotaBucket | undefined, nowMs: number): number {
   const weekly = bucket?.weekly
   if (weekly && weekly.resetsAt !== null && Number.isFinite(weekly.resetsAt)) {
     const windowMs = (weekly.windowMinutes > 0 ? weekly.windowMinutes : 10080) * 60_000
@@ -160,6 +182,108 @@ function resolveQuotaWeekStartMin(
     }
   }
   return Math.floor(startOfLocalWeekMs(nowMs) / 3_600_000) * 60
+}
+
+function resolveQuotaWeekStartMin(
+  quotaGroup: QuotaGroupId,
+  quotasByGroup: Map<QuotaGroupId, QuotaBucket[]>,
+  nowMs: number
+): number {
+  const buckets = quotasByGroup.get(quotaGroup) ?? []
+  const okWithWeekly = buckets.filter((b) => b.status === 'ok' && b.weekly)
+  if (okWithWeekly.length === 0) {
+    return Math.floor(startOfLocalWeekMs(nowMs) / 3_600_000) * 60
+  }
+  const active = okWithWeekly.find((b) => b.isActiveAccount) ?? okWithWeekly[0]
+  return resolveScheduledBucketStartMin(active, nowMs)
+}
+
+/**
+ * Layer 3 cold-start protection: when no pre-reset snapshot was cached, compare the raw
+ * weekly 100% equivalent against the current 5-hour session window's 100% equivalent.
+ * A 168-hour week contains only 33.6 five-hour windows; if weekly/session ratio > 25x,
+ * prior tokens inside the scheduled week must have been wiped by an unscheduled reset.
+ */
+export function detectColdStartSessionResetAnchor(
+  bucket: QuotaBucket,
+  recentBuckets: readonly RecentModelBucket[],
+  nowMs: number,
+  customRules: ReturnType<typeof parseCustomPricing>['rules'] = []
+): number | null {
+  if (
+    bucket.status !== 'ok' ||
+    !bucket.weekly ||
+    bucket.weekly.usedPercent <= 0 ||
+    bucket.weekly.midWindowResetAt ||
+    !bucket.session ||
+    bucket.session.usedPercent < 2 ||
+    bucket.session.resetsAt === null ||
+    recentBuckets.length === 0
+  ) {
+    return null
+  }
+
+  // Iron-law window causality: right after a weekly reset inside the current 5h session,
+  // weekly usage percentage cannot exceed the 5h session percentage.
+  if (bucket.weekly.usedPercent > bucket.session.usedPercent) {
+    return null
+  }
+
+  const group = bucketQuotaGroup(bucket)
+  const weekWindowMs = (bucket.weekly.windowMinutes > 0 ? bucket.weekly.windowMinutes : 10080) * 60_000
+  const weekStartMs =
+    bucket.weekly.resetsAt !== null ? bucket.weekly.resetsAt - weekWindowMs : startOfLocalWeekMs(nowMs)
+  const weekStartMin = Math.floor(weekStartMs / 3_600_000) * 60
+
+  const sessWindowMs = (bucket.session.windowMinutes > 0 ? bucket.session.windowMinutes : 300) * 60_000
+  const sessStartMs = bucket.session.resetsAt - sessWindowMs
+  const sessStartMin = Math.floor(sessStartMs / 3_600_000) * 60
+
+  if (sessStartMin <= weekStartMin || sessStartMs > nowMs) {
+    return null
+  }
+
+  const nowMin = Math.floor(nowMs / 60_000)
+  let fullWeekTokens = 0
+  let sessionTokens = 0
+  let fullWeekCost = 0
+  let sessionCost = 0
+
+  for (const b of recentBuckets) {
+    if (b.quotaGroup !== group) continue
+    if (isQuotaExemptModel(b.model)) continue
+    if (b.epochMin < weekStartMin || b.epochMin > nowMin + 5) continue
+    const tok = sumAllTokens(b.tokens)
+    const pricing = resolveModelPricing(b.model, customRules)
+    const c = calculateCost(b.tokens, pricing).costUsd ?? 0
+    fullWeekTokens += tok
+    fullWeekCost += c
+    if (b.epochMin >= sessStartMin) {
+      sessionTokens += tok
+      sessionCost += c
+    }
+  }
+
+  const preSessionTokens = fullWeekTokens - sessionTokens
+  if (sessionTokens <= 0 || preSessionTokens <= 0) {
+    return null
+  }
+
+  const rawEquivWeek = fullWeekTokens / (bucket.weekly.usedPercent / 100)
+  const equivSession5h = sessionTokens / (bucket.session.usedPercent / 100)
+  if (rawEquivWeek <= 25 * equivSession5h) {
+    return null
+  }
+
+  if (sessionCost > 0 && fullWeekCost > 0) {
+    const rawEquivWeekCost = fullWeekCost / (bucket.weekly.usedPercent / 100)
+    const equivSession5hCost = sessionCost / (bucket.session.usedPercent / 100)
+    if (rawEquivWeekCost <= 25 * equivSession5hCost) {
+      return null
+    }
+  }
+
+  return sessStartMin * 60_000
 }
 
 function cachePercentOf(tokens: TokenTotals): number {
@@ -174,33 +298,88 @@ function computeQuotaEquivalents(
   dailyBuckets: readonly DailyModelBucket[],
   customRules: ReturnType<typeof parseCustomPricing>['rules'],
   filter: ProviderFilter,
-  settings: PluginSettingsView,
+  snapshot: UsageSnapshot,
   nowMs: number
 ): QuotaEquivalentView[] {
+  const { settings } = snapshot
   const result: QuotaEquivalentView[] = []
   const nowMin = Math.floor(nowMs / 60_000)
-  const quotasById = new Map<QuotaGroupId, QuotaBucket>()
-  for (const q of quotas) quotasById.set(q.id, q)
-
   const hasRecent = recentBuckets.length > 0
 
-  for (const q of quotas) {
-    if (!matchesFilter(q.provider, filter, settings)) continue
-    if (q.status !== 'ok' || !q.weekly || q.weekly.usedPercent <= 0) continue
+  const usedBucketsByGroup = new Map<QuotaGroupId, QuotaBucket[]>()
+  const okCountByGroup = new Map<QuotaGroupId, number>()
+  const groupOrder: QuotaGroupId[] = []
 
-    const startMin = resolveQuotaWeekStartMin(q.id, quotasById, nowMs)
+  for (const q of quotas) {
+    if (!matchesFilter(q.provider, filter, settings) || !isProviderRelevantForUi(q.provider, snapshot)) {
+      continue
+    }
+    if (q.status !== 'ok') continue
+    const group = bucketQuotaGroup(q)
+    okCountByGroup.set(group, (okCountByGroup.get(group) ?? 0) + 1)
+    if (!q.weekly || q.weekly.usedPercent <= 0) continue
+    let list = usedBucketsByGroup.get(group)
+    if (!list) {
+      list = []
+      usedBucketsByGroup.set(group, list)
+      groupOrder.push(group)
+    }
+    list.push(q)
+  }
+
+  for (const group of groupOrder) {
+    const groupBuckets = usedBucketsByGroup.get(group)!
+    const totalUsedPercent = Math.min(
+      groupBuckets.length * 100,
+      groupBuckets.reduce((acc, b) => acc + (b.weekly?.usedPercent ?? 0), 0)
+    )
+    if (totalUsedPercent <= 0) continue
+
+    const accountCount = Math.max(groupBuckets.length, okCountByGroup.get(group) ?? 0)
+
+    const scheduledStarts: number[] = []
+    const effectiveStarts: number[] = []
+    let hadResetAnchor = false
+
+    for (const b of groupBuckets) {
+      const baseStartMin = resolveScheduledBucketStartMin(b, nowMs)
+      scheduledStarts.push(baseStartMin)
+      const resetMs =
+        b.weekly?.midWindowResetAt ??
+        detectColdStartSessionResetAnchor(b, recentBuckets, nowMs, customRules)
+      if (resetMs !== null && Number.isFinite(resetMs) && resetMs <= nowMs + 5 * 60_000) {
+        const resetMin = Math.floor(resetMs / 3_600_000) * 60
+        if (resetMin > baseStartMin) {
+          effectiveStarts.push(resetMin)
+          hadResetAnchor = true
+          continue
+        }
+      }
+      effectiveStarts.push(baseStartMin)
+    }
+
+    const baseMin = Math.min(...scheduledStarts)
+    const startMin = Math.min(...effectiveStarts)
+    const baseDate = formatLocalDate(baseMin * 60_000)
     const startDate = formatLocalDate(startMin * 60_000)
 
     let weekTokens = 0
+    let excludedPreResetTokens = 0
     let pricedCost = 0
     let hasPriced = false
     let estimated = false
 
     if (hasRecent) {
       for (const b of recentBuckets) {
-        if (b.quotaGroup !== q.id) continue
+        if (b.quotaGroup !== group) continue
         if (isQuotaExemptModel(b.model)) continue
-        if (b.epochMin < startMin || b.epochMin > nowMin + 5) continue
+        if (b.epochMin > nowMin + 5) continue
+        if (b.epochMin < startMin) {
+          if (hadResetAnchor && b.epochMin >= baseMin) {
+            excludedPreResetTokens += sumAllTokens(b.tokens)
+          }
+          continue
+        }
         weekTokens += sumAllTokens(b.tokens)
         const pricing = resolveModelPricing(b.model, customRules)
         const cost = calculateCost(b.tokens, pricing)
@@ -212,9 +391,14 @@ function computeQuotaEquivalents(
       }
     } else {
       for (const b of dailyBuckets) {
-        if (b.quotaGroup !== q.id) continue
+        if (b.quotaGroup !== group) continue
         if (isQuotaExemptModel(b.model)) continue
-        if (b.date < startDate) continue
+        if (b.date < startDate) {
+          if (hadResetAnchor && b.date >= baseDate) {
+            excludedPreResetTokens += sumAllTokens(b.tokens)
+          }
+          continue
+        }
         weekTokens += sumAllTokens(b.tokens)
         const pricing = resolveModelPricing(b.model, customRules)
         const cost = calculateCost(b.tokens, pricing)
@@ -227,12 +411,16 @@ function computeQuotaEquivalents(
     }
 
     if (weekTokens <= 0) continue
-    const ratio = q.weekly.usedPercent / 100
+    const ratio = totalUsedPercent / 100
     const weekCostUsd = hasPriced ? pricedCost : null
+    const primaryLabel = groupBuckets[0].label
     result.push({
-      quotaGroup: q.id,
-      label: q.label,
-      usedPercent: q.weekly.usedPercent,
+      quotaGroup: group,
+      label: primaryLabel,
+      usedPercent: totalUsedPercent,
+      accountCount,
+      lowSample: totalUsedPercent < LOW_SAMPLE_QUOTA_PERCENT,
+      resetAdjusted: hadResetAnchor && excludedPreResetTokens > 0,
       weekTokens,
       weekCostUsd,
       weekEstimated: estimated,
@@ -259,14 +447,26 @@ export function buildUsageView(
   const customPricingError = customParsed.error ?? snapshot.customPricingError
 
   const hasAnyEnabledProvider =
-    settings.showAntigravity || settings.showCodex || settings.showClaude
+    settings.showAntigravity ||
+    settings.showCodex ||
+    settings.showClaude ||
+    settings.showOpenCode ||
+    settings.showGeminiCli
 
-  const visibleQuotas = snapshot.quotas.filter((q) =>
-    matchesFilter(q.provider, providerFilter, settings)
+  const visibleQuotas = snapshot.quotas.filter(
+    (q) => matchesFilter(q.provider, providerFilter, settings) && isProviderRelevantForUi(q.provider, snapshot)
   )
 
-  const quotasById = new Map<QuotaGroupId, QuotaBucket>()
-  for (const q of snapshot.quotas) quotasById.set(q.id, q)
+  const quotasByGroup = new Map<QuotaGroupId, QuotaBucket[]>()
+  for (const q of snapshot.quotas) {
+    const group = bucketQuotaGroup(q)
+    let list = quotasByGroup.get(group)
+    if (!list) {
+      list = []
+      quotasByGroup.set(group, list)
+    }
+    list.push(q)
+  }
 
   const todayIso = formatLocalDate(nowMs)
   const nowMin = Math.floor(nowMs / 60_000)
@@ -286,7 +486,7 @@ export function buildUsageView(
       if (!matchesFilter(b.provider, providerFilter, settings)) continue
       let startMin = startMinCache.get(b.quotaGroup)
       if (startMin === undefined) {
-        startMin = resolveQuotaWeekStartMin(b.quotaGroup, quotasById, nowMs)
+        startMin = resolveQuotaWeekStartMin(b.quotaGroup, quotasByGroup, nowMs)
         startMinCache.set(b.quotaGroup, startMin)
       }
       if (b.epochMin >= startMin && b.epochMin <= nowMin + 5) {
@@ -447,7 +647,8 @@ export function buildUsageView(
       cachePercent: cachePercentOf(m.tokens),
       costUsd: m.hasPriced ? m.pricedCost : null,
       estimated: m.estimated,
-      unknownPricing: !m.hasPriced
+      unknownPricing: !m.hasPriced,
+      hasUnpriced: m.hasUnpriced
     })
   }
   models.sort((a, b) => {
@@ -480,7 +681,7 @@ export function buildUsageView(
     snapshot.dailyBuckets,
     customRules,
     providerFilter,
-    settings,
+    snapshot,
     nowMs
   )
 

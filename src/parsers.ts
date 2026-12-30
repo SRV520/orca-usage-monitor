@@ -1,4 +1,4 @@
-// Pure line-by-line JSONL parsers for Antigravity, Codex, and Claude Code transcripts.
+// Pure line-by-line transcript parsers for Antigravity, Codex, Claude Code, OpenCode, and Gemini CLI.
 // Zero node:* imports: unit-tested in Node and reused by the worker.
 import type { ProviderId, QuotaGroupId, TokenTotals } from './protocol.ts'
 
@@ -411,6 +411,319 @@ export function parseClaudeJsonl(content: string, fileId: string): ParseResult {
 
   return {
     records: Array.from(deduped.values()),
+    skippedLines
+  }
+}
+
+function extractOpenCodeModel(raw: Record<string, unknown>, sessionModel?: unknown): string {
+  const directId =
+    (typeof raw.modelID === 'string' && raw.modelID.trim()) ||
+    (typeof raw.modelId === 'string' && raw.modelId.trim()) ||
+    ''
+  if (directId) return directId
+
+  if (typeof raw.model === 'string' && raw.model.trim()) {
+    return raw.model.trim()
+  }
+  if (isObject(raw.model)) {
+    const nested =
+      (typeof raw.model.modelID === 'string' && raw.model.modelID.trim()) ||
+      (typeof raw.model.id === 'string' && raw.model.id.trim()) ||
+      ''
+    if (nested) return nested
+  }
+  if (typeof sessionModel === 'string' && sessionModel.trim()) {
+    return sessionModel.trim()
+  }
+  if (isObject(sessionModel)) {
+    const nested =
+      (typeof sessionModel.modelID === 'string' && sessionModel.modelID.trim()) ||
+      (typeof sessionModel.id === 'string' && sessionModel.id.trim()) ||
+      ''
+    if (nested) return nested
+  }
+  return 'unknown'
+}
+
+/**
+ * Parses a single OpenCode assistant/compaction message object (from SQLite `data` JSON or legacy JSON).
+ * Note: OpenCode reports `tokens.input` separately as uncached fresh input, with `cache.read` and `cache.write` distinct.
+ */
+export function parseOpenCodeMessageObject(
+  raw: unknown,
+  options?: {
+    sessionModel?: unknown
+    fallbackTimestampMs?: number | null
+    fallbackId?: string
+  }
+): ParsedUsageRecord | null {
+  if (!isObject(raw)) return null
+  const role = typeof raw.role === 'string' ? raw.role.trim().toLowerCase() : ''
+  if (role && role !== 'assistant' && role !== 'compaction') {
+    return null
+  }
+  const tokens = isObject(raw.tokens) ? raw.tokens : null
+  if (!tokens) return null
+
+  const cache = isObject(tokens.cache) ? tokens.cache : null
+  const input = toNonNegInt(tokens.input)
+  const cacheRead = toNonNegInt(cache?.read ?? tokens.cache_read ?? tokens.cacheRead)
+  const cacheWrite = toNonNegInt(cache?.write ?? tokens.cache_write ?? tokens.cacheWrite)
+  const rawOutput = toNonNegInt(tokens.output)
+  const reasoning = toNonNegInt(tokens.reasoning)
+  const explicitTotal = toNonNegInt(tokens.total)
+
+  const baseSum = input + cacheRead + cacheWrite + rawOutput
+  const sumWithReasoning = baseSum + reasoning
+  const output =
+    reasoning > 0 &&
+    (explicitTotal === 0 ||
+      Math.abs(explicitTotal - sumWithReasoning) <= Math.abs(explicitTotal - baseSum))
+      ? rawOutput + reasoning
+      : rawOutput
+
+  if (input + cacheRead + cacheWrite + output === 0) {
+    return null
+  }
+
+  const timeObj = isObject(raw.time) ? raw.time : null
+  const ts =
+    parseTimestampMs(timeObj?.completed) ??
+    parseTimestampMs(timeObj?.created) ??
+    parseTimestampMs(raw.timestamp) ??
+    (typeof options?.fallbackTimestampMs === 'number' && Number.isFinite(options.fallbackTimestampMs)
+      ? options.fallbackTimestampMs
+      : null)
+  if (ts === null) return null
+
+  const id =
+    (typeof raw.id === 'string' && raw.id.trim()) ||
+    options?.fallbackId ||
+    undefined
+
+  return {
+    timestampMs: ts,
+    provider: 'opencode',
+    quotaGroup: 'opencode',
+    model: extractOpenCodeModel(raw, options?.sessionModel),
+    ...(id ? { dedupKey: id } : {}),
+    tokens: {
+      input,
+      cacheRead,
+      cacheWrite,
+      output,
+      reasoning,
+      steps: 1
+    }
+  }
+}
+
+/**
+ * Parses OpenCode legacy JSON message file (`storage/message/<sessionId>/msg_*.json`) or JSONL.
+ */
+export function parseOpenCodeJsonFile(content: string, fileId: string): ParseResult {
+  const trimmed = content.trim()
+  if (!trimmed) return { records: [], skippedLines: 0 }
+
+  if (trimmed.startsWith('{')) {
+    try {
+      const obj = JSON.parse(trimmed) as unknown
+      if (isObject(obj)) {
+        const rec = parseOpenCodeMessageObject(obj, { fallbackId: fileId })
+        return { records: rec ? [rec] : [], skippedLines: 0 }
+      }
+    } catch {
+      // Fall through to JSONL parsing
+    }
+  }
+
+  const records: ParsedUsageRecord[] = []
+  let skippedLines = 0
+  let lineIndex = 0
+  for (const line of content.split(/\r?\n/)) {
+    lineIndex++
+    const t = line.trim()
+    if (!t) continue
+    let obj: unknown
+    try {
+      obj = JSON.parse(t)
+    } catch {
+      skippedLines++
+      continue
+    }
+    const rec = parseOpenCodeMessageObject(obj, { fallbackId: `${fileId}:${lineIndex}` })
+    if (rec) records.push(rec)
+  }
+  return { records, skippedLines }
+}
+
+function parseGeminiCliMessageRecord(
+  obj: Record<string, unknown>,
+  fallbackId: string,
+  fallbackTsMs: number | null
+): { id: string; record: ParsedUsageRecord | null } | null {
+  const type = typeof obj.type === 'string' ? obj.type.trim().toLowerCase() : ''
+  if (type === 'user' || type === 'info' || type === 'error' || type === 'warning') {
+    return null
+  }
+  const tokens = isObject(obj.tokens) ? obj.tokens : null
+  if (!tokens) return null
+
+  const rawInput = toNonNegInt(tokens.input)
+  const cacheRead = toNonNegInt(tokens.cached)
+  const toolInput = toNonNegInt(tokens.tool)
+  const rawOutput = toNonNegInt(tokens.output)
+  const reasoning = toNonNegInt(tokens.thoughts)
+  const explicitTotal = toNonNegInt(tokens.total)
+
+  const freshInput = Math.max(0, rawInput - cacheRead) + toolInput
+  const sumWithoutThoughts = rawInput + toolInput + rawOutput
+  const sumWithThoughts = sumWithoutThoughts + reasoning
+  const output =
+    reasoning > 0 &&
+    (explicitTotal === 0 ||
+      Math.abs(explicitTotal - sumWithThoughts) <= Math.abs(explicitTotal - sumWithoutThoughts))
+      ? rawOutput + reasoning
+      : rawOutput
+
+  const id = (typeof obj.id === 'string' && obj.id.trim()) || fallbackId
+  if (freshInput + cacheRead + output === 0) {
+    return { id, record: null }
+  }
+
+  const ts =
+    parseTimestampMs(obj.timestamp) ??
+    parseTimestampMs(obj.lastUpdated) ??
+    parseTimestampMs(obj.startTime) ??
+    fallbackTsMs
+  if (ts === null) {
+    return null
+  }
+
+  const model = typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim() : 'unknown'
+  return {
+    id,
+    record: {
+      timestampMs: ts,
+      provider: 'gemini',
+      quotaGroup: 'gemini',
+      model,
+      dedupKey: id,
+      tokens: {
+        input: freshInput,
+        cacheRead,
+        cacheWrite: 0,
+        output,
+        reasoning,
+        steps: 1
+      }
+    }
+  }
+}
+
+/**
+ * Parses Gemini CLI session files (`~/.gemini/tmp/<projectHash>/chats/session-*.{json,jsonl}`).
+ * Handles both single-document `{ messages: [...] }` JSON and append-only JSONL with
+ * duplicate `id` rewrites, `$patch.removeIds`, and `$rewindTo`.
+ * Note: `@google/genai` TokensSummary reports `input` including `cached`, and `output` excluding `thoughts`.
+ */
+export function parseGeminiCliTranscript(content: string, fileId: string): ParseResult {
+  const trimmed = content.trim()
+  if (!trimmed) return { records: [], skippedLines: 0 }
+
+  const order: string[] = []
+  const byId = new Map<string, ParsedUsageRecord>()
+  const upsert = (id: string, record: ParsedUsageRecord | null) => {
+    if (!order.includes(id)) order.push(id)
+    if (record) {
+      byId.set(id, record)
+    } else {
+      byId.delete(id)
+    }
+  }
+
+  const applyRewind = (targetId: string) => {
+    const idx = order.indexOf(targetId)
+    if (idx === -1) return
+    const removed = order.splice(idx)
+    for (const rid of removed) byId.delete(rid)
+  }
+
+  // Single JSON document `{ sessionId, messages: [...] }`
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown
+      if (isObject(parsed) && Array.isArray(parsed.messages)) {
+        const docTs = parseTimestampMs(parsed.lastUpdated ?? parsed.startTime)
+        for (let i = 0; i < parsed.messages.length; i++) {
+          const msg = parsed.messages[i]
+          if (!isObject(msg)) continue
+          const res = parseGeminiCliMessageRecord(msg, `${fileId}:${i + 1}`, docTs)
+          if (res) upsert(res.id, res.record)
+        }
+        return {
+          records: order.map((id) => byId.get(id)).filter((r): r is ParsedUsageRecord => Boolean(r)),
+          skippedLines: 0
+        }
+      }
+    } catch {
+      // Fall through to JSONL parsing
+    }
+  }
+
+  let skippedLines = 0
+  let lineIndex = 0
+  let fallbackTsMs: number | null = null
+
+  for (const line of content.split(/\r?\n/)) {
+    lineIndex++
+    const t = line.trim()
+    if (!t) continue
+    let obj: unknown
+    try {
+      obj = JSON.parse(t)
+    } catch {
+      skippedLines++
+      continue
+    }
+    if (!isObject(obj)) {
+      skippedLines++
+      continue
+    }
+
+    if (typeof obj.$rewindTo === 'string' && obj.$rewindTo.trim()) {
+      applyRewind(obj.$rewindTo.trim())
+      continue
+    }
+    if (isObject(obj.$patch)) {
+      if (Array.isArray(obj.$patch.removeIds)) {
+        for (const rawId of obj.$patch.removeIds) {
+          if (typeof rawId === 'string') {
+            byId.delete(rawId)
+            const idx = order.indexOf(rawId)
+            if (idx !== -1) order.splice(idx, 1)
+          }
+        }
+      }
+      continue
+    }
+    if (isObject(obj.$set)) {
+      const ts = parseTimestampMs(obj.$set.lastUpdated ?? obj.$set.startTime)
+      if (ts !== null) fallbackTsMs = ts
+      continue
+    }
+
+    const headerTs = parseTimestampMs(obj.lastUpdated ?? obj.startTime)
+    if (headerTs !== null && fallbackTsMs === null) {
+      fallbackTsMs = headerTs
+    }
+
+    const res = parseGeminiCliMessageRecord(obj, `${fileId}:${lineIndex}`, fallbackTsMs)
+    if (res) upsert(res.id, res.record)
+  }
+
+  return {
+    records: order.map((id) => byId.get(id)).filter((r): r is ParsedUsageRecord => Boolean(r)),
     skippedLines
   }
 }

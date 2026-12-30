@@ -1,8 +1,8 @@
 {
   "name": "orca-usage-monitor",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
-  "description": "Local-only Orca plugin for monitoring quotas, token usage, and API cost across Antigravity, Codex, and Claude Code.",
+  "description": "Local-only Orca plugin for monitoring quotas (with multi-account support), token usage, and API cost across Antigravity, Codex, Claude Code, OpenCode, and Gemini CLI.",
   "author": "SRV520",
   "license": "MIT",
   "repository": {

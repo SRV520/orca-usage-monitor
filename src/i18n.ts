@@ -17,6 +17,8 @@ export interface UiMessages {
   subAntigravityLabel: string
   subCodexLabel: string
   subClaudeLabel: string
+  subOpenCodeLabel: string
+  subGeminiCliLabel: string
   periods: Record<PeriodKey, string>
   providers: Record<ProviderFilter, string>
   loadErrorTitle: string
@@ -33,11 +35,14 @@ export interface UiMessages {
   errorLabel: string
   window5h: string
   windowWeek: string
+  windowMonth: string
   leftLabel: string
   resetLabel: string
   resetSoon: string
   weekBadge: string
   fiveHourBadge: string
+  monthBadge: string
+  activeAccountBadge: string
   summaryTitle: string
   totalTokens: string
   stepsShort: string
@@ -52,6 +57,8 @@ export interface UiMessages {
   outputIncludesThinking: string
   thinkingPart: (val: string) => string
   equiv100Title: string
+  equivPreliminaryBadge: string
+  equivSinceResetBadge: string
   unpricedCalloutTitle: string
   unpricedCalloutBody: (count: number, list: string, truncated: boolean) => string
   unpricedLabel: string
@@ -110,6 +117,8 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
     subAntigravityLabel: 'Antigravity (Gemini + Claude/GPT)',
     subCodexLabel: 'Codex (OpenAI)',
     subClaudeLabel: 'Claude Code (standalone)',
+    subOpenCodeLabel: 'OpenCode (SQLite + Go)',
+    subGeminiCliLabel: 'Gemini CLI (~/.gemini/tmp)',
     periods: {
       today: 'Today',
       '7d': '7d',
@@ -121,7 +130,9 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
       all: 'All',
       antigravity: 'Antigravity',
       codex: 'Codex',
-      claude: 'Claude'
+      claude: 'Claude',
+      opencode: 'OpenCode',
+      gemini: 'Gemini CLI'
     },
     loadErrorTitle: 'Load error',
     quotasErrorTitle: 'Quotas',
@@ -130,7 +141,7 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
     scanningSpinnerLabel: 'Loading data',
     allProvidersDisabledTitle: 'Providers disabled',
     allProvidersDisabledDesc:
-      'Enable Antigravity, Codex or Claude Code in the plugin settings.',
+      'Enable at least one provider in the plugin settings or subscription switcher.',
     limitsHeading: 'Limits (quotas)',
     noQuotasForFilter: 'No quota buckets for the selected filter.',
     notConnected: 'not connected',
@@ -138,11 +149,14 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
     errorLabel: 'error',
     window5h: '5h',
     windowWeek: 'Week',
+    windowMonth: 'Mo',
     leftLabel: 'left',
     resetLabel: 'reset',
     resetSoon: 'soon',
     weekBadge: 'wk',
     fiveHourBadge: '5h',
+    monthBadge: 'mo',
+    activeAccountBadge: 'active',
     summaryTitle: 'Period summary',
     totalTokens: 'Total tokens',
     stepsShort: 'steps',
@@ -157,6 +171,8 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
     outputIncludesThinking: ' (incl. thinking)',
     thinkingPart: (val) => ` (thinking ${val})`,
     equiv100Title: '100% weekly quota equivalent',
+    equivPreliminaryBadge: 'preliminary (<10% used)',
+    equivSinceResetBadge: 'counted since reset',
     unpricedCalloutTitle: 'Some models have no rate',
     unpricedCalloutBody: (count, list, truncated) =>
       `Unpriced (${count}): ${list}${truncated ? '...' : ''}. You can add rates in customPricingJson.`,
@@ -225,6 +241,8 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
     subAntigravityLabel: 'Antigravity (Gemini + Claude/GPT)',
     subCodexLabel: 'Codex (OpenAI)',
     subClaudeLabel: 'Claude Code (отдельная подписка)',
+    subOpenCodeLabel: 'OpenCode (SQLite + Go)',
+    subGeminiCliLabel: 'Gemini CLI (~/.gemini/tmp)',
     periods: {
       today: 'Сегодня',
       '7d': '7д',
@@ -236,7 +254,9 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
       all: 'Все',
       antigravity: 'Antigravity',
       codex: 'Codex',
-      claude: 'Claude'
+      claude: 'Claude',
+      opencode: 'OpenCode',
+      gemini: 'Gemini CLI'
     },
     loadErrorTitle: 'Ошибка загрузки',
     quotasErrorTitle: 'Квоты',
@@ -245,7 +265,7 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
     scanningSpinnerLabel: 'Загрузка данных',
     allProvidersDisabledTitle: 'Провайдеры отключены',
     allProvidersDisabledDesc:
-      'Включите Antigravity, Codex или Claude Code в настройках плагина Orca.',
+      'Включите хотя бы одного провайдера в настройках плагина или в переключателе подписок.',
     limitsHeading: 'Лимиты (квоты)',
     noQuotasForFilter: 'Нет корзин квот для выбранного фильтра.',
     notConnected: 'не подключён',
@@ -253,11 +273,14 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
     errorLabel: 'ошибка',
     window5h: '5ч',
     windowWeek: 'Нед',
+    windowMonth: 'Мес',
     leftLabel: 'ост.',
     resetLabel: 'сброс',
     resetSoon: 'скоро',
     weekBadge: 'нед',
     fiveHourBadge: '5ч',
+    monthBadge: 'мес',
+    activeAccountBadge: 'актив.',
     summaryTitle: 'Сводка за период',
     totalTokens: 'Всего токенов',
     stepsShort: 'шаг.',
@@ -272,6 +295,8 @@ export const MESSAGES: Record<UiLocale, UiMessages> = {
     outputIncludesThinking: ' (вкл. thinking)',
     thinkingPart: (val) => ` (из них think ${val})`,
     equiv100Title: 'Эквивалент 100% недельной квоты',
+    equivPreliminaryBadge: 'предварительно (<10% квоты)',
+    equivSinceResetBadge: 'расчёт после сброса',
     unpricedCalloutTitle: 'Часть моделей без тарифа',
     unpricedCalloutBody: (count, list, truncated) =>
       `Без оценки (${count}): ${list}${truncated ? '...' : ''}. Можно задать в настройке customPricingJson.`,

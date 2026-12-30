@@ -240,4 +240,22 @@ describe('pricing', () => {
     assert.equal(formatModelDisplayName('claude-fable-5-2'), 'Claude Fable 5.2')
     assert.equal(formatModelDisplayName('claude-opus-4-20250514'), 'Claude Opus 4')
   })
+
+  test('strips provider prefix and resolves official DeepSeek and Grok rates', () => {
+    for (const model of [
+      'anthropic/claude-sonnet-5-5',
+      'openai/gpt-6.2-sol',
+      'google/gemini-2.5-pro',
+      'deepseek/deepseek-chat',
+      'deepseek/deepseek-reasoner',
+      'xai/grok-4',
+      'xai/grok-4.1-fast'
+    ]) {
+      const rate = resolveModelPricing(model)
+      assert.ok(rate, `missing rate for ${model}`)
+      assert.equal(rate.estimated, false, `unexpected estimated flag on ${model}`)
+    }
+    assert.equal(formatModelDisplayName('anthropic/claude-sonnet-5-5'), 'Claude Sonnet 5.5')
+    assert.equal(formatModelDisplayName('openai/gpt-6.2-sol'), 'GPT-6.2 Sol')
+  })
 })

@@ -1,7 +1,7 @@
 // Shared formatting helpers for dates, token counts, USD costs and quota reset times.
 // Zero node:* imports.
 import { MESSAGES, type UiLocale } from './i18n.ts'
-import type { QuotaGroupId } from './protocol.ts'
+import { bucketQuotaGroup, type QuotaBucket, type QuotaGroupId } from './protocol.ts'
 
 export function formatLocalDate(tsMs: number): string {
   const d = new Date(tsMs)
@@ -85,29 +85,52 @@ export function formatResetTime(
   return '—'
 }
 
-export function quotaBadgeLabel(group: QuotaGroupId): string {
+export function quotaBadgeLabel(group: QuotaGroupId, accountIndex?: number): string {
+  let base: string
   switch (group) {
     case 'agy-gemini':
-      return 'AGY'
+      base = 'AGY'
+      break
     case 'agy-3p':
-      return 'AGY·3P'
+      base = 'AGY·3P'
+      break
     case 'codex':
-      return 'CDX'
+      base = 'CDX'
+      break
     case 'claude':
-      return 'CLD'
+      base = 'CLD'
+      break
+    case 'opencode':
+      base = 'OC'
+      break
+    case 'gemini':
+      base = 'GEM'
+      break
   }
+  return typeof accountIndex === 'number' && accountIndex >= 1 ? `${base} #${accountIndex}` : base
 }
 
-export function formatQuotaGroupTitle(group: QuotaGroupId): string {
+export function quotaBucketBadgeLabel(
+  bucket: Pick<QuotaBucket, 'id' | 'quotaGroup' | 'provider' | 'accountIndex'>
+): string {
+  return quotaBadgeLabel(bucketQuotaGroup(bucket), bucket.accountIndex)
+}
+
+export function formatQuotaGroupTitle(group: QuotaGroupId, accountIndex?: number): string {
+  const hasIdx = typeof accountIndex === 'number' && accountIndex >= 1
   switch (group) {
     case 'agy-gemini':
-      return 'Antigravity · Gemini'
+      return hasIdx ? `Antigravity #${accountIndex} · Gemini` : 'Antigravity · Gemini'
     case 'agy-3p':
-      return 'Antigravity · Claude/GPT'
+      return hasIdx ? `Antigravity #${accountIndex} · Claude/GPT` : 'Antigravity · Claude/GPT'
     case 'codex':
-      return 'Codex'
+      return hasIdx ? `Codex #${accountIndex}` : 'Codex'
     case 'claude':
-      return 'Claude Code'
+      return hasIdx ? `Claude Code #${accountIndex}` : 'Claude Code'
+    case 'opencode':
+      return hasIdx ? `OpenCode Go #${accountIndex}` : 'OpenCode Go'
+    case 'gemini':
+      return hasIdx ? `Gemini CLI #${accountIndex}` : 'Gemini CLI'
   }
 }
 

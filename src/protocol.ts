@@ -1,11 +1,28 @@
 // Shared contract between the sidebar panel (src/panel.tsx) and the Node worker (src/worker.ts).
 // Zero node:* imports: included by both surfaces.
 
-export type ProviderId = 'antigravity' | 'codex' | 'claude'
+export type ProviderId = 'antigravity' | 'codex' | 'claude' | 'opencode' | 'gemini'
 export type ProviderFilter = 'all' | ProviderId
-export type QuotaGroupId = 'agy-gemini' | 'agy-3p' | 'codex' | 'claude'
+export type QuotaGroupId = 'agy-gemini' | 'agy-3p' | 'codex' | 'claude' | 'opencode' | 'gemini'
 export type PeriodKey = 'today' | '7d' | 'quota_week' | '30d' | 'all'
 export type LanguagePreference = 'auto' | 'en' | 'ru'
+
+export const ALL_PROVIDERS: readonly ProviderId[] = [
+  'antigravity',
+  'codex',
+  'claude',
+  'opencode',
+  'gemini'
+]
+
+const KNOWN_QUOTA_GROUPS = new Set<string>([
+  'agy-gemini',
+  'agy-3p',
+  'codex',
+  'claude',
+  'opencode',
+  'gemini'
+])
 
 export interface TokenTotals {
   /** Fresh input tokens (excluding cache reads). */
@@ -47,6 +64,8 @@ export interface QuotaWindow {
   windowMinutes: number
   resetsAt: number | null
   resetDescription: string | null
+  /** Optional timestamp (Unix ms) of an unscheduled mid-window reset detected inside this cycle. */
+  midWindowResetAt?: number | null
 }
 
 export type QuotaStatus = 'ok' | 'disconnected' | 'unavailable' | 'error'
@@ -61,15 +80,43 @@ export type QuotaErrorKind =
   | 'unavailable_parse_error'
 
 export interface QuotaBucket {
-  id: QuotaGroupId
+  id: string
+  quotaGroup?: QuotaGroupId
   provider: ProviderId
   label: string
   shortLabel: string
+  accountIndex?: number
+  isActiveAccount?: boolean
   status: QuotaStatus
   session: QuotaWindow | null
   weekly: QuotaWindow | null
+  monthly?: QuotaWindow | null
   updatedAt: number
   error: string | null
+}
+
+export function bucketQuotaGroup(
+  bucket: Pick<QuotaBucket, 'id' | 'quotaGroup' | 'provider'>
+): QuotaGroupId {
+  if (bucket.quotaGroup && KNOWN_QUOTA_GROUPS.has(bucket.quotaGroup)) {
+    return bucket.quotaGroup
+  }
+  const base = bucket.id.split(':')[0]
+  if (KNOWN_QUOTA_GROUPS.has(base)) {
+    return base as QuotaGroupId
+  }
+  switch (bucket.provider) {
+    case 'antigravity':
+      return 'agy-gemini'
+    case 'codex':
+      return 'codex'
+    case 'claude':
+      return 'claude'
+    case 'opencode':
+      return 'opencode'
+    case 'gemini':
+      return 'gemini'
+  }
 }
 
 export interface PluginSettingsView {
@@ -78,6 +125,8 @@ export interface PluginSettingsView {
   showAntigravity: boolean
   showCodex: boolean
   showClaude: boolean
+  showOpenCode: boolean
+  showGeminiCli: boolean
   includeStandaloneAntigravity: boolean
   scanWsl: boolean
   quotaRefreshMinutes: number
@@ -131,12 +180,24 @@ export const DEFAULT_SETTINGS: PluginSettingsView = {
   showAntigravity: true,
   showCodex: true,
   showClaude: true,
+  showOpenCode: true,
+  showGeminiCli: true,
   includeStandaloneAntigravity: true,
   scanWsl: true,
   quotaRefreshMinutes: 10,
   dailyBudgetUsd: 0,
   customPricingJson: '',
   extraLogFolders: ''
+}
+
+export function createEmptyScanStats(): Record<ProviderId, SourceScanStats> {
+  return {
+    antigravity: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 },
+    codex: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 },
+    claude: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 },
+    opencode: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 },
+    gemini: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 }
+  }
 }
 
 export function emptyTokenTotals(): TokenTotals {

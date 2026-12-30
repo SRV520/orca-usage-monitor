@@ -3,7 +3,9 @@ import {
   isBetterClaudeRecord,
   parseAntigravityJsonl,
   parseClaudeJsonl,
-  parseCodexJsonl
+  parseCodexJsonl,
+  parseGeminiCliTranscript,
+  parseOpenCodeJsonFile
 } from './parsers.ts'
 
 describe('parseAntigravityJsonl', () => {
@@ -329,5 +331,112 @@ describe('parseClaudeJsonl', () => {
     const weaker = { ...msg1, tokens: { ...msg1.tokens, output: 100 } }
     assert.equal(isBetterClaudeRecord(msg1, weaker), true)
     assert.equal(isBetterClaudeRecord(weaker, msg1), false)
+  })
+})
+
+describe('parseOpenCodeJsonFile', () => {
+  test('parses assistant and compaction tokens while ignoring user messages', () => {
+    const userJson = JSON.stringify({
+      id: 'msg_u1',
+      role: 'user',
+      time: { created: 1798450000000 },
+      tokens: { input: 999, output: 0 }
+    })
+    assert.equal(parseOpenCodeJsonFile(userJson, 'u1.json').records.length, 0)
+
+    const assistantJson = JSON.stringify({
+      id: 'msg_a1',
+      role: 'assistant',
+      providerID: 'anthropic',
+      modelID: 'claude-sonnet-5-5',
+      time: { created: 1798450000000, completed: 1798450005000 },
+      tokens: {
+        input: 1200,
+        output: 300,
+        reasoning: 150,
+        cache: { read: 5000, write: 800 },
+        total: 7450
+      }
+    })
+    const res = parseOpenCodeJsonFile(assistantJson, 'a1.json')
+    assert.equal(res.skippedLines, 0)
+    assert.equal(res.records.length, 1)
+    assert.equal(res.records[0].provider, 'opencode')
+    assert.equal(res.records[0].model, 'claude-sonnet-5-5')
+    assert.equal(res.records[0].tokens.input, 1200)
+    assert.equal(res.records[0].tokens.cacheRead, 5000)
+    assert.equal(res.records[0].tokens.cacheWrite, 800)
+    assert.equal(res.records[0].tokens.output, 450)
+    assert.equal(res.records[0].tokens.reasoning, 150)
+  })
+})
+
+describe('parseGeminiCliTranscript', () => {
+  test('parses single JSON document and subtracts cached from input while adding thoughts to output', () => {
+    const doc = JSON.stringify({
+      sessionId: 'sess-1',
+      startTime: '2026-12-28T10:00:00Z',
+      messages: [
+        { id: 'u1', type: 'user', timestamp: '2026-12-28T10:00:00Z', content: 'hi' },
+        {
+          id: 'g1',
+          type: 'gemini',
+          timestamp: '2026-12-28T10:00:05Z',
+          model: 'gemini-2.5-pro',
+          tokens: { input: 10000, cached: 7000, tool: 500, output: 300, thoughts: 200, total: 11000 }
+        }
+      ]
+    })
+    const res = parseGeminiCliTranscript(doc, 'session-1.json')
+    assert.equal(res.skippedLines, 0)
+    assert.equal(res.records.length, 1)
+    assert.equal(res.records[0].provider, 'gemini')
+    assert.equal(res.records[0].tokens.input, 3500)
+    assert.equal(res.records[0].tokens.cacheRead, 7000)
+    assert.equal(res.records[0].tokens.output, 500)
+    assert.equal(res.records[0].tokens.reasoning, 200)
+  })
+
+  test('deduplicates repeated id rewrites and respects $patch removeIds and $rewindTo in JSONL', () => {
+    const lines = [
+      JSON.stringify({ sessionId: 's1', startTime: '2026-12-28T10:00:00Z' }),
+      JSON.stringify({
+        id: 'g1',
+        type: 'gemini',
+        timestamp: '2026-12-28T10:00:01Z',
+        model: 'gemini-2.5-pro',
+        tokens: { input: 1000, cached: 200, output: 100, thoughts: 50, total: 1150 }
+      }),
+      JSON.stringify({
+        id: 'g1',
+        type: 'gemini',
+        timestamp: '2026-12-28T10:00:02Z',
+        model: 'gemini-2.5-pro',
+        tokens: { input: 1500, cached: 500, output: 200, thoughts: 100, total: 1800 }
+      }),
+      JSON.stringify({
+        id: 'g2',
+        type: 'gemini',
+        timestamp: '2026-12-28T10:00:03Z',
+        model: 'gemini-2.5-pro',
+        tokens: { input: 400, cached: 0, output: 50, total: 450 }
+      }),
+      JSON.stringify({
+        id: 'g3',
+        type: 'gemini',
+        timestamp: '2026-12-28T10:00:04Z',
+        model: 'gemini-2.5-pro',
+        tokens: { input: 900, cached: 0, output: 90, total: 990 }
+      }),
+      JSON.stringify({ $patch: { removeIds: ['g2'] } }),
+      JSON.stringify({ $rewindTo: 'g3' })
+    ].join('\n')
+
+    const res = parseGeminiCliTranscript(lines, 'session-2.jsonl')
+    assert.equal(res.records.length, 1)
+    assert.equal(res.records[0].dedupKey, 'g1')
+    assert.equal(res.records[0].tokens.input, 1000)
+    assert.equal(res.records[0].tokens.cacheRead, 500)
+    assert.equal(res.records[0].tokens.output, 300)
   })
 })

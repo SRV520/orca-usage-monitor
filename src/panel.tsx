@@ -31,7 +31,7 @@ import {
   type TableRow,
   type Tone
 } from 'orca'
-import { buildUsageView } from './aggregator.ts'
+import { buildUsageView, isProviderRelevantForUi } from './aggregator.ts'
 import { buildCsvExport, buildMarkdownExport } from './export.ts'
 import {
   formatBudgetTarget,
@@ -44,6 +44,7 @@ import {
 } from './format.ts'
 import { formatQuotaErrorText, MESSAGES, resolveLocale, type UiLocale, type UiMessages } from './i18n.ts'
 import {
+  ALL_PROVIDERS,
   DEFAULT_SETTINGS,
   type PeriodKey,
   type ProviderFilter,
@@ -55,13 +56,16 @@ import {
 
 const PERIOD_KEYS: readonly PeriodKey[] = ['today', '7d', 'quota_week', '30d', 'all']
 
-function getEnabledProviders(s: UsageSnapshot['settings'] | undefined): ProviderId[] {
-  const cfg = s ?? DEFAULT_SETTINGS
-  const enabled: ProviderId[] = []
-  if (cfg.showAntigravity) enabled.push('antigravity')
-  if (cfg.showCodex) enabled.push('codex')
-  if (cfg.showClaude) enabled.push('claude')
-  return enabled
+function getVisibleFilterProviders(snap: UsageSnapshot | null): ProviderId[] {
+  if (!snap) {
+    const cfg = DEFAULT_SETTINGS
+    const base: ProviderId[] = []
+    if (cfg.showAntigravity) base.push('antigravity')
+    if (cfg.showCodex) base.push('codex')
+    if (cfg.showClaude) base.push('claude')
+    return base
+  }
+  return ALL_PROVIDERS.filter((p) => isProviderRelevantForUi(p, snap))
 }
 
 function stripKnownQuotaErrorBase(raw: string | null | undefined): string | null {
@@ -99,8 +103,8 @@ const localeAtom = derived<UiLocale>(() => {
 
 const effectiveProviderAtom = derived<ProviderFilter>(() => {
   const raw = read(providerAtom)
-  const enabled = getEnabledProviders(read(snapshotAtom)?.settings)
-  if (raw !== 'all' && !enabled.includes(raw)) {
+  const visible = getVisibleFilterProviders(read(snapshotAtom))
+  if (raw !== 'all' && !visible.includes(raw)) {
     return 'all'
   }
   return raw
@@ -147,7 +151,7 @@ async function loadSnapshot(mode: 'get' | 'refresh' | 'settings'): Promise<void>
 }
 
 async function toggleSubscription(
-  key: 'showAntigravity' | 'showCodex' | 'showClaude',
+  key: 'showAntigravity' | 'showCodex' | 'showClaude' | 'showOpenCode' | 'showGeminiCli',
   value: boolean
 ): Promise<void> {
   const snap = read(snapshotAtom)
@@ -165,7 +169,9 @@ async function toggleSubscription(
     if (
       (key === 'showAntigravity' && current === 'antigravity') ||
       (key === 'showCodex' && current === 'codex') ||
-      (key === 'showClaude' && current === 'claude')
+      (key === 'showClaude' && current === 'claude') ||
+      (key === 'showOpenCode' && current === 'opencode') ||
+      (key === 'showGeminiCli' && current === 'gemini')
     ) {
       set(providerAtom, 'all')
     }
@@ -226,12 +232,14 @@ function quotaUsageTone(usedPercent: number): Tone {
 function providerBadgeTone(group: QuotaGroupId): Tone {
   switch (group) {
     case 'agy-gemini':
+    case 'gemini':
       return 'accent'
     case 'agy-3p':
       return 'warning'
     case 'codex':
       return 'success'
     case 'claude':
+    case 'opencode':
       return 'neutral'
   }
 }
@@ -278,23 +286,36 @@ function QuotaRow(props: {
 
   const s = bucket.session
   const w = bucket.weekly
-  const mainUsed = Math.max(s?.usedPercent ?? 0, w?.usedPercent ?? 0)
+  const m = bucket.monthly ?? null
+  const mainUsed = Math.max(s?.usedPercent ?? 0, w?.usedPercent ?? 0, m?.usedPercent ?? 0)
   const sReset = s ? formatResetTime(s.resetsAt, s.resetDescription, nowMs, locale) : '—'
   const wReset = w ? formatResetTime(w.resetsAt, w.resetDescription, nowMs, locale) : '—'
+  const mReset = m ? formatResetTime(m.resetsAt, m.resetDescription, nowMs, locale) : '—'
 
   return (
     <Box padding="sm" border radius="md" background="card" gap="xs">
       <Row justify="between" align="center" gap="xs">
-        <Text size="xs" weight="semibold" truncate>
-          {bucket.label}
-        </Text>
-        <Badge tone={quotaUsageTone(mainUsed)}>
-          {w
-            ? `${t.weekBadge} ${formatPercent(w.usedPercent)}`
-            : s
-              ? `${t.fiveHourBadge} ${formatPercent(s.usedPercent)}`
-              : 'ok'}
-        </Badge>
+        <Box direction="row" gap="xs" align="center" grow minWidth={0}>
+          <Text size="xs" weight="semibold" truncate>
+            {bucket.label}
+          </Text>
+          {bucket.accountIndex !== undefined && bucket.isActiveAccount ? (
+            <Box shrink={false}>
+              <Badge tone="accent">{t.activeAccountBadge}</Badge>
+            </Box>
+          ) : null}
+        </Box>
+        <Box shrink={false}>
+          <Badge tone={quotaUsageTone(mainUsed)}>
+            {w
+              ? `${t.weekBadge} ${formatPercent(w.usedPercent)}`
+              : s
+                ? `${t.fiveHourBadge} ${formatPercent(s.usedPercent)}`
+                : m
+                  ? `${t.monthBadge} ${formatPercent(m.usedPercent)}`
+                  : 'ok'}
+          </Badge>
+        </Box>
       </Row>
       {s ? (
         <Stack gap="none">
@@ -325,6 +346,24 @@ function QuotaRow(props: {
             label={`${bucket.shortLabel} ${t.windowWeek}`}
             labelHidden
             value={w.usedPercent}
+          />
+        </Stack>
+      ) : null}
+      {m ? (
+        <Stack gap="none">
+          <Row justify="between" align="center" gap="xs">
+            <Text size="xs" muted>
+              {t.windowMonth}: {formatPercent(m.usedPercent)} ({t.leftLabel}{' '}
+              {formatPercent(100 - m.usedPercent)})
+            </Text>
+            <Text size="xs" muted>
+              {t.resetLabel} {mReset}
+            </Text>
+          </Row>
+          <Progress
+            label={`${bucket.shortLabel} ${t.windowMonth}`}
+            labelHidden
+            value={m.usedPercent}
           />
         </Stack>
       ) : null}
@@ -364,7 +403,7 @@ export default function Panel() {
   const loadError = read(loadErrorAtom)
   const exportError = read(exportErrorAtom)
   const activeSettings = snap?.settings ?? DEFAULT_SETTINGS
-  const enabledProviders = getEnabledProviders(snap?.settings)
+  const enabledProviders = getVisibleFilterProviders(snap)
   const providerFilterKeys: readonly ProviderFilter[] = ['all', ...enabledProviders]
   const quotasWarningText =
     snap && (snap.quotasError || snap.quotasErrorKind)
@@ -453,6 +492,16 @@ export default function Panel() {
               label={t.subClaudeLabel}
               checked={activeSettings.showClaude}
               onChange={(checked) => void toggleSubscription('showClaude', checked)}
+            />
+            <Switch
+              label={t.subOpenCodeLabel}
+              checked={activeSettings.showOpenCode}
+              onChange={(checked) => void toggleSubscription('showOpenCode', checked)}
+            />
+            <Switch
+              label={t.subGeminiCliLabel}
+              checked={activeSettings.showGeminiCli}
+              onChange={(checked) => void toggleSubscription('showGeminiCli', checked)}
             />
           </Box>
         ) : null}
@@ -625,7 +674,7 @@ export default function Panel() {
                 </Box>
               ) : null}
 
-              <Row justify="between" align="center" gap="xs">
+              <Row justify="between" align="center" gap="xs" wrap>
                 <Text size="xs" muted>
                   {t.outputLabel}
                   {view.summary.tokens.reasoning > 0 ? t.outputIncludesThinking : ''}
@@ -644,17 +693,33 @@ export default function Panel() {
                     {t.equiv100Title}
                   </Text>
                   {view.quotaEquivalents.map((eq) => (
-                    <Row key={eq.quotaGroup} justify="between" align="center" gap="xs">
-                      <Text size="xs" muted truncate>
-                        {quotaBadgeLabel(eq.quotaGroup)} ({formatPercent(eq.usedPercent)})
-                      </Text>
-                      <Text size="xs" weight="medium">
-                        {formatTokens(eq.equiv100Tokens)}
-                        {eq.equiv100CostUsd !== null
-                          ? ` · ${formatUsd(eq.equiv100CostUsd, eq.weekEstimated, locale)}`
-                          : ''}
-                      </Text>
-                    </Row>
+                    <Stack key={eq.quotaGroup} gap="none">
+                      <Row justify="between" align="center" gap="xs" wrap>
+                        <Text size="xs" weight="medium">
+                          {quotaBadgeLabel(eq.quotaGroup)}
+                          {eq.accountCount > 1 ? `×${eq.accountCount}` : ''} (
+                          {Math.round(eq.usedPercent)}%)
+                        </Text>
+                        <Box shrink={false}>
+                          <Text size="xs" weight="semibold" muted={eq.lowSample}>
+                            {formatTokens(eq.equiv100Tokens)}
+                            {eq.equiv100CostUsd !== null
+                              ? ` · ${formatUsd(eq.equiv100CostUsd, eq.weekEstimated, locale)}`
+                              : ''}
+                          </Text>
+                        </Box>
+                      </Row>
+                      {eq.resetAdjusted || eq.lowSample ? (
+                        <Text size="xs" muted>
+                          {[
+                            eq.resetAdjusted ? t.equivSinceResetBadge : null,
+                            eq.lowSample ? t.equivPreliminaryBadge : null
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </Text>
+                      ) : null}
+                    </Stack>
                   ))}
                 </Box>
               ) : null}
@@ -698,10 +763,12 @@ export default function Panel() {
                 {view.models.map((m) => (
                   <Box key={m.key} padding="xs" border radius="sm" background="card" gap="none">
                     <Row justify="between" align="center" gap="xs">
-                      <Row gap="xs" align="center">
-                        <Badge tone={providerBadgeTone(m.quotaGroup)}>
-                          {quotaBadgeLabel(m.quotaGroup)}
-                        </Badge>
+                      <Box direction="row" gap="xs" align="center" grow minWidth={0}>
+                        <Box shrink={false}>
+                          <Badge tone={providerBadgeTone(m.quotaGroup)}>
+                            {quotaBadgeLabel(m.quotaGroup)}
+                          </Badge>
+                        </Box>
                         <Text size="xs" weight="medium" truncate>
                           {m.displayName}
                         </Text>
@@ -710,14 +777,16 @@ export default function Panel() {
                             {m.efforts.join(' · ')}
                           </Text>
                         ) : null}
-                      </Row>
-                      <Text
-                        size="xs"
-                        weight="semibold"
-                        tone={m.unknownPricing ? 'warning' : 'neutral'}
-                      >
-                        {formatUsd(m.costUsd, m.estimated, locale)}
-                      </Text>
+                      </Box>
+                      <Box shrink={false}>
+                        <Text
+                          size="xs"
+                          weight="semibold"
+                          tone={m.unknownPricing ? 'warning' : 'neutral'}
+                        >
+                          {formatUsd(m.costUsd, m.estimated, locale)}
+                        </Text>
+                      </Box>
                     </Row>
                     <Row justify="between" align="center" gap="xs">
                       <Text size="xs" muted truncate>
@@ -725,9 +794,11 @@ export default function Panel() {
                         {formatTokens(m.tokens.cacheRead)} / {t.modelOutShort}{' '}
                         {formatTokens(m.tokens.output)}
                       </Text>
-                      <Text size="xs" muted>
-                        {m.tokens.steps} {t.stepsShort}
-                      </Text>
+                      <Box shrink={false}>
+                        <Text size="xs" muted>
+                          {m.tokens.steps} {t.stepsShort}
+                        </Text>
+                      </Box>
                     </Row>
                   </Box>
                 ))}

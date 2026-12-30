@@ -275,8 +275,61 @@ const BUILTIN_RULES: readonly PricingRule[] = [
   {
     pattern: 'gpt-4o*',
     pricing: { input: 2.5, cacheRead: 1.25, cacheWrite: 2.5, output: 10.0, estimated: false }
+  },
+
+  // DeepSeek (official published standard API rates)
+  {
+    pattern: 'deepseek-reasoner*',
+    pricing: { input: 0.55, cacheRead: 0.14, cacheWrite: 0.55, output: 2.19, estimated: false }
+  },
+  {
+    pattern: 'deepseek-r1*',
+    pricing: { input: 0.55, cacheRead: 0.14, cacheWrite: 0.55, output: 2.19, estimated: false }
+  },
+  {
+    pattern: 'deepseek-v3*',
+    pricing: { input: 0.27, cacheRead: 0.07, cacheWrite: 0.27, output: 1.1, estimated: false }
+  },
+  {
+    pattern: 'deepseek-chat*',
+    pricing: { input: 0.27, cacheRead: 0.07, cacheWrite: 0.27, output: 1.1, estimated: false }
+  },
+
+  // xAI Grok (official published standard API rates)
+  {
+    pattern: 'grok-4.1-fast*',
+    pricing: { input: 0.2, cacheRead: 0.05, cacheWrite: 0.2, output: 0.5, estimated: false }
+  },
+  {
+    pattern: 'grok-4-fast*',
+    pricing: { input: 0.2, cacheRead: 0.05, cacheWrite: 0.2, output: 0.5, estimated: false }
+  },
+  {
+    pattern: 'grok-code-fast*',
+    pricing: { input: 0.2, cacheRead: 0.02, cacheWrite: 0.2, output: 1.5, estimated: false }
+  },
+  {
+    pattern: 'grok-3-mini*',
+    pricing: { input: 0.3, cacheRead: 0.075, cacheWrite: 0.3, output: 0.5, estimated: false }
+  },
+  {
+    pattern: 'grok-3*',
+    pricing: { input: 3.0, cacheRead: 0.75, cacheWrite: 3.0, output: 15.0, estimated: false }
+  },
+  {
+    pattern: 'grok-4*',
+    pricing: { input: 3.0, cacheRead: 0.75, cacheWrite: 3.0, output: 15.0, estimated: false }
   }
 ]
+
+export function stripProviderPrefix(model: string): string {
+  const trimmed = model.trim()
+  const idx = trimmed.lastIndexOf('/')
+  if (idx >= 0 && idx < trimmed.length - 1) {
+    return trimmed.slice(idx + 1).trim()
+  }
+  return trimmed
+}
 
 const BASE_MODEL_ALIASES: Record<string, string> = {
   'gemini-4-helium': 'gemini-helium',
@@ -297,7 +350,7 @@ export function isQuotaExemptModel(model: string): boolean {
 }
 
 export function splitModelEffort(model: string): { baseModel: string; effort: string | null } {
-  const raw = model.trim()
+  const raw = stripProviderPrefix(model)
   if (!raw) return { baseModel: 'unknown', effort: null }
   const match = raw.match(EFFORT_SUFFIX_RE)
   if (match && match[1].trim()) {
@@ -410,11 +463,17 @@ export function resolveModelPricing(
   if (!modelLower || modelLower === 'unknown' || modelLower === '<synthetic>') {
     return null
   }
+  const strippedLower = stripProviderPrefix(modelLower)
   if (customRules.length > 0) {
-    const customMatch = matchRule(customRules, modelLower)
+    const customMatch =
+      matchRule(customRules, modelLower) ??
+      (strippedLower !== modelLower ? matchRule(customRules, strippedLower) : null)
     if (customMatch) return customMatch
   }
-  return matchRule(BUILTIN_RULES, modelLower)
+  return (
+    matchRule(BUILTIN_RULES, modelLower) ??
+    (strippedLower !== modelLower ? matchRule(BUILTIN_RULES, strippedLower) : null)
+  )
 }
 
 export function calculateCost(tokens: TokenTotals, pricing: ModelPricing | null): CostResult {
@@ -435,7 +494,7 @@ export function calculateCost(tokens: TokenTotals, pricing: ModelPricing | null)
 }
 
 export function formatModelDisplayName(model: string, locale: UiLocale = 'en'): string {
-  const raw = model.trim()
+  const raw = stripProviderPrefix(model)
   if (!raw || raw === 'unknown') return MESSAGES[locale].unknownModel
   const lower = raw.toLowerCase()
 

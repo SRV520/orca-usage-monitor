@@ -30,6 +30,10 @@ function formatCsvCost(costUsd: number | null): string {
   return costUsd.toFixed(6)
 }
 
+function formatCsvCostPartial(costUsd: number | null, hasUnpriced: boolean): string {
+  return costUsd !== null && hasUnpriced ? 'true' : 'false'
+}
+
 function reportDateIso(snapshot: UsageSnapshot): string {
   return formatLocalDate(snapshot.updatedAt > 0 ? snapshot.updatedAt : Date.now())
 }
@@ -56,7 +60,8 @@ export function buildCsvExport(
       'reasoning_tokens',
       'total_tokens',
       'cache_percent',
-      'cost_usd'
+      'cost_usd',
+      'cost_partial'
     ].join(',')
   ]
 
@@ -77,7 +82,8 @@ export function buildCsvExport(
         '',
         d.totalTokens,
         '',
-        formatCsvCost(d.costUsd)
+        formatCsvCost(d.costUsd),
+        formatCsvCostPartial(d.costUsd, d.hasUnpriced)
       ]
         .map(csvCell)
         .join(',')
@@ -101,7 +107,8 @@ export function buildCsvExport(
         m.tokens.reasoning,
         m.totalTokens,
         m.cachePercent.toFixed(2),
-        formatCsvCost(m.costUsd)
+        formatCsvCost(m.costUsd),
+        formatCsvCostPartial(m.costUsd, m.hasUnpriced)
       ]
         .map(csvCell)
         .join(',')
@@ -125,7 +132,8 @@ export function buildCsvExport(
       s.tokens.reasoning,
       s.totalTokens,
       s.cachePercent.toFixed(2),
-      formatCsvCost(s.costUsd)
+      formatCsvCost(s.costUsd),
+      formatCsvCostPartial(s.costUsd, s.hasUnpriced)
     ]
       .map(csvCell)
       .join(',')
@@ -151,7 +159,7 @@ export function buildMarkdownExport(
     '',
     `- **${locale === 'ru' ? 'Дата среза' : 'Report date'}:** ${dateIso}`,
     `- **${t.totalTokens}:** ${formatTokens(s.totalTokens)} (${s.tokens.steps} ${t.stepsShort})`,
-    `- **${t.apiCost}:** ${formatUsd(s.costUsd, s.estimated, locale)}`,
+    `- **${t.apiCost}:** ${formatUsd(s.costUsd, s.estimated, locale)}${s.costUsd !== null && s.hasUnpriced ? '*' : ''}`,
     `- **${t.newInput}:** ${formatTokens(s.tokens.input)}${s.tokens.cacheWrite > 0 ? ` (${t.cacheWritePrefix}: ${formatTokens(s.tokens.cacheWrite)})` : ''}`,
     `- **${t.cacheRead}:** ${formatTokens(s.tokens.cacheRead)} (${formatPercent(s.cachePercent, 1)})`,
     `- **${t.outputLabel}:** ${formatTokens(s.tokens.output)}${s.tokens.reasoning > 0 ? t.thinkingPart(formatTokens(s.tokens.reasoning)) : ''}`
@@ -166,6 +174,17 @@ export function buildMarkdownExport(
         `- **${t.dailyBudgetAvgLabel(formatUsd(view.budget.periodAvgDailyUsd, false, locale))}**${view.budget.daysOverBudget > 0 ? ` (${t.dailyBudgetDaysOver(view.budget.daysOverBudget, view.budget.periodActiveDays)})` : ''}`
       )
     }
+  }
+
+  if (s.hasUnpriced) {
+    lines.push(
+      '',
+      `> **${t.unpricedCalloutTitle}:** ${t.unpricedCalloutBody(
+        s.unpricedModelCount,
+        s.unpricedModels.slice(0, 4).join(', '),
+        s.unpricedModels.length > 4
+      )}`
+    )
   }
 
   if (view.visibleQuotas.length > 0) {
@@ -199,7 +218,7 @@ export function buildMarkdownExport(
     for (const m of view.models) {
       const name = m.efforts.length > 0 ? `${m.displayName} (${m.efforts.join(' · ')})` : m.displayName
       lines.push(
-        `| ${name} | ${m.quotaGroup} | ${formatTokens(m.totalTokens)} | ${formatTokens(m.tokens.input)} | ${formatTokens(m.tokens.cacheRead)} | ${formatTokens(m.tokens.output)} | ${m.tokens.steps} | ${formatUsd(m.costUsd, m.estimated, locale)} |`
+        `| ${name} | ${m.quotaGroup} | ${formatTokens(m.totalTokens)} | ${formatTokens(m.tokens.input)} | ${formatTokens(m.tokens.cacheRead)} | ${formatTokens(m.tokens.output)} | ${m.tokens.steps} | ${formatUsd(m.costUsd, m.estimated, locale)}${m.costUsd !== null && m.hasUnpriced ? '*' : ''} |`
       )
     }
   }

@@ -1,20 +1,28 @@
 // Node worker for usage-monitor.
 // Loaded by Orca without a build step; persistent cache lives in orca.storage.
 import type { OrcaWorkerApi } from 'orca/worker'
-import { buildUsageView, isProviderEnabled } from './aggregator.ts'
-import { formatBudgetTarget, formatPercent, formatUsd, quotaBadgeLabel } from './format.ts'
+import {
+  buildUsageView,
+  detectColdStartSessionResetAnchor,
+  isProviderEnabled
+} from './aggregator.ts'
+import { formatBudgetTarget, formatPercent, formatUsd, quotaBucketBadgeLabel } from './format.ts'
 import { formatQuotaErrorText, MESSAGES, resolveLocale } from './i18n.ts'
 import { parseCustomPricing } from './pricing.ts'
 import {
+  createEmptyScanStats,
   DEFAULT_SETTINGS,
   type PluginSettingsView,
   type ProviderId,
+  type QuotaBucket,
   type UsageSnapshot
 } from './protocol.ts'
 import {
   createDefaultQuotas,
   fetchLiveQuotas,
+  persistQuotasSnapshot,
   readCachedQuotas,
+  recordColdStartResetAnchor,
   sanitizeCliErrorMessage
 } from './quotas.ts'
 import { scanLocalUsage } from './scanner.ts'
@@ -83,6 +91,10 @@ function normalizeSettings(raw: Record<string, unknown>): PluginSettingsView {
       typeof raw.showCodex === 'boolean' ? raw.showCodex : DEFAULT_SETTINGS.showCodex,
     showClaude:
       typeof raw.showClaude === 'boolean' ? raw.showClaude : DEFAULT_SETTINGS.showClaude,
+    showOpenCode:
+      typeof raw.showOpenCode === 'boolean' ? raw.showOpenCode : DEFAULT_SETTINGS.showOpenCode,
+    showGeminiCli:
+      typeof raw.showGeminiCli === 'boolean' ? raw.showGeminiCli : DEFAULT_SETTINGS.showGeminiCli,
     includeStandaloneAntigravity:
       typeof raw.includeStandaloneAntigravity === 'boolean'
         ? raw.includeStandaloneAntigravity
@@ -133,13 +145,15 @@ function formatStatusBarPayload(snapshot: UsageSnapshot): {
     if (q.status !== 'ok') continue
     const weekPct = q.weekly?.usedPercent
     const sessPct = q.session?.usedPercent
-    const displayPct = weekPct ?? sessPct
+    const monthPct = q.monthly?.usedPercent
+    const displayPct = weekPct ?? sessPct ?? monthPct
     if (displayPct === undefined) continue
     if (displayPct > maxUsed) maxUsed = displayPct
-    parts.push(`${quotaBadgeLabel(q.id)} ${formatPercent(displayPct)}`)
+    parts.push(`${quotaBucketBadgeLabel(q)} ${formatPercent(displayPct)}`)
     const details: string[] = []
     if (sessPct !== undefined) details.push(`${t.window5h}: ${formatPercent(sessPct)}`)
     if (weekPct !== undefined) details.push(`${t.windowWeek}: ${formatPercent(weekPct)}`)
+    if (monthPct !== undefined) details.push(`${t.windowMonth}: ${formatPercent(monthPct)}`)
     tooltipLines.push(`${q.label}: ${details.join(' · ')}`)
   }
 
@@ -259,11 +273,7 @@ async function buildFastInitialSnapshot(orca: OrcaWorkerApi): Promise<UsageSnaps
       return {
         dailyBuckets: [],
         recentBuckets: [],
-        scanStats: {
-          antigravity: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 },
-          codex: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 },
-          claude: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 }
-        },
+        scanStats: createEmptyScanStats(),
         warnings: [`Log scan failed: ${msg}`]
       }
     }),
@@ -320,7 +330,10 @@ async function refreshSnapshot(
     configureAutoRefresh(orca, settings.quotaRefreshMinutes)
 
     const locale = getEffectiveLocale(settings.language)
-    const { error: customPricingError } = parseCustomPricing(settings.customPricingJson, locale)
+    const { rules: customRules, error: customPricingError } = parseCustomPricing(
+      settings.customPricingJson,
+      locale
+    )
     const shouldFetchQuotas = forceQuotas || !lastSnapshot
 
     const [scanRes, quotasRes] = await Promise.all([
@@ -330,11 +343,7 @@ async function refreshSnapshot(
         return {
           dailyBuckets: [],
           recentBuckets: [],
-          scanStats: {
-            antigravity: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 },
-            codex: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 },
-            claude: { filesScanned: 0, filesFromCache: 0, filesUpdated: 0, skippedLines: 0 }
-          },
+          scanStats: createEmptyScanStats(),
           warnings: [`Log scan failed: ${msg}`]
         }
       }),
@@ -367,12 +376,52 @@ async function refreshSnapshot(
       scheduleWarmupRetryIfNeeded(orca, quotasRes.warmingProviders, settings)
     }
 
+    // Layer 3 cold-start protection: persist any detected session-vs-weekly reset anchor
+    // so it survives after the current 5-hour session window slides forward.
+    const detectedAnchors: Array<{ bucket: QuotaBucket; anchorMs: number }> = []
+    const stabilizedQuotas: QuotaBucket[] = quotasRes.quotas.map((q) => {
+      if (q.status === 'ok' && q.weekly && !q.weekly.midWindowResetAt) {
+        const anchorMs = detectColdStartSessionResetAnchor(
+          q,
+          scanRes.recentBuckets,
+          nowMs,
+          customRules
+        )
+        if (anchorMs !== null) {
+          const updated: QuotaBucket = {
+            ...q,
+            weekly: {
+              ...q.weekly,
+              midWindowResetAt: anchorMs
+            }
+          }
+          detectedAnchors.push({ bucket: updated, anchorMs })
+          return updated
+        }
+      }
+      return q
+    })
+    if (detectedAnchors.length > 0 && quotasRes.updatedAt > 0) {
+      void (async () => {
+        for (const item of detectedAnchors) {
+          await recordColdStartResetAnchor(
+            orca.storage,
+            item.bucket.id,
+            item.bucket,
+            item.anchorMs,
+            nowMs
+          )
+        }
+        await persistQuotasSnapshot(orca.storage, stabilizedQuotas, quotasRes.updatedAt)
+      })().catch(() => {})
+    }
+
     const snapshot: UsageSnapshot = {
       updatedAt: nowMs,
       quotasUpdatedAt: quotasRes.updatedAt,
       quotasError: quotasRes.error,
       quotasErrorKind: quotasRes.errorKind ?? null,
-      quotas: quotasRes.quotas,
+      quotas: stabilizedQuotas,
       dailyBuckets: scanRes.dailyBuckets,
       recentBuckets: scanRes.recentBuckets,
       settings,

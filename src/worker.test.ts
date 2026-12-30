@@ -150,6 +150,165 @@ test('decodeWslListOutput handles UTF-16LE output and classifyExtraFolder detect
   assert.equal(classifyExtraFolder('/tmp/backup/.claude/projects')?.target, 'claude')
   assert.equal(classifyExtraFolder('/tmp/backup/agy-sessions')?.target, 'antigravity')
   assert.equal(classifyExtraFolder('/tmp/backup/brain')?.target, 'antigravityBrain')
+  assert.equal(classifyExtraFolder('/tmp/backup/opencode.db')?.target, 'opencode')
+  assert.equal(classifyExtraFolder('/tmp/backup/.local/share/opencode')?.target, 'opencode')
+  assert.equal(classifyExtraFolder('/tmp/backup/.gemini/tmp')?.target, 'gemini')
+})
+
+test('scanner reads OpenCode SQLite + backup DB dedup + legacy JSON and Gemini CLI sessions', async () => {
+  const sqliteModName = 'node:sqlite'
+  const sqliteMod = (await import(sqliteModName)) as {
+    DatabaseSync: new (p: string) => { exec(sql: string): void; prepare(sql: string): { run(...args: unknown[]): void }; close(): void }
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-monitor-oc-gm-'))
+  try {
+    const ocDir = path.join(tmpDir, 'opencode')
+    const legacyS1 = path.join(ocDir, 'storage', 'message', 's1')
+    const legacyS2 = path.join(ocDir, 'storage', 'message', 's2')
+    const gmDir = path.join(tmpDir, 'gemini-tmp', 'proj1', 'chats')
+    fs.mkdirSync(legacyS1, { recursive: true })
+    fs.mkdirSync(legacyS2, { recursive: true })
+    fs.mkdirSync(gmDir, { recursive: true })
+
+    const nowMs = Date.UTC(2026, 11, 28, 12, 0, 0)
+    const createOcDb = (filePath: string, includeBackupDupOnly: boolean) => {
+      const db = new sqliteMod.DatabaseSync(filePath)
+      db.exec(`
+        CREATE TABLE session (id TEXT PRIMARY KEY, model TEXT, time_created INTEGER, time_updated INTEGER);
+        CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+      `)
+      db.prepare('INSERT INTO session VALUES (?, ?, ?, ?)').run('s1', 'deepseek-chat', nowMs, nowMs)
+      db.prepare('INSERT INTO message VALUES (?, ?, ?, ?, ?)').run(
+        'm1',
+        's1',
+        nowMs,
+        nowMs,
+        JSON.stringify({
+          role: 'assistant',
+          modelID: includeBackupDupOnly ? 'deepseek-reasoner' : 'deepseek-chat',
+          tokens: { input: 1000, output: 200, reasoning: 0, cache: { read: 500, write: 100 }, total: 1800 }
+        })
+      )
+      db.close()
+    }
+
+    createOcDb(path.join(ocDir, 'opencode.db'), false)
+    createOcDb(path.join(ocDir, 'opencode-backup.db'), true)
+
+    // Legacy duplicate of s1 (must be ignored in favor of canonical opencode.db)
+    fs.writeFileSync(
+      path.join(legacyS1, 'msg_dup.json'),
+      JSON.stringify({
+        id: 'm_dup',
+        role: 'assistant',
+        modelID: 'deepseek-reasoner',
+        time: { created: nowMs },
+        tokens: { input: 99999, output: 99999, cache: { read: 0, write: 0 }, total: 199998 }
+      })
+    )
+    // Legacy-only session s2 (must be included)
+    fs.writeFileSync(
+      path.join(legacyS2, 'msg_only.json'),
+      JSON.stringify({
+        id: 'm_only',
+        role: 'assistant',
+        modelID: 'deepseek-chat',
+        time: { created: nowMs },
+        tokens: { input: 400, output: 100, cache: { read: 0, write: 0 }, total: 500 }
+      })
+    )
+
+    // Gemini CLI valid session + ignored checkpoint
+    fs.writeFileSync(
+      path.join(gmDir, 'session-2026-12-28.jsonl'),
+      [
+        JSON.stringify({ sessionId: 'gs1', startTime: '2026-12-28T11:00:00Z' }),
+        JSON.stringify({
+          id: 'gm1',
+          type: 'gemini',
+          timestamp: '2026-12-28T11:00:05Z',
+          model: 'gemini-2.5-pro',
+          tokens: { input: 2000, cached: 1200, output: 150, thoughts: 50, total: 2200 }
+        })
+      ].join('\n') + '\n'
+    )
+    fs.writeFileSync(
+      path.join(gmDir, 'checkpoint-skip.json'),
+      JSON.stringify({
+        messages: [
+          {
+            id: 'skip1',
+            type: 'gemini',
+            timestamp: '2026-12-28T11:05:00Z',
+            model: 'gemini-2.5-pro',
+            tokens: { input: 50000, cached: 0, output: 5000, total: 55000 }
+          }
+        ]
+      })
+    )
+
+    const store = new Map<string, string>()
+    const storage = {
+      async get(key: string) {
+        return store.has(key) ? store.get(key)! : null
+      },
+      async set(key: string, value: unknown) {
+        store.set(key, String(value))
+      },
+      async delete(key: string) {
+        store.delete(key)
+      },
+      async keys() {
+        return Array.from(store.keys())
+      },
+      onDidChange() {
+        return { dispose() {} }
+      }
+    }
+
+    const roots = {
+      antigravity: [],
+      antigravityBrain: [],
+      codex: [],
+      claude: [],
+      opencode: [ocDir],
+      gemini: [path.join(tmpDir, 'gemini-tmp')]
+    }
+
+    const first = await scanLocalUsage({
+      storage: storage as never,
+      settings: { ...DEFAULT_SETTINGS },
+      nowMs,
+      roots
+    })
+    assert.equal(first.scanStats.opencode.filesScanned, 4)
+    assert.equal(first.scanStats.gemini.filesScanned, 1)
+
+    const ocBuckets = first.dailyBuckets.filter((b) => b.provider === 'opencode')
+    assert.equal(ocBuckets.length, 1)
+    assert.equal(ocBuckets[0].model, 'deepseek-chat')
+    assert.equal(ocBuckets[0].tokens.input, 1400)
+    assert.equal(ocBuckets[0].tokens.cacheRead, 500)
+    assert.equal(ocBuckets[0].tokens.cacheWrite, 100)
+    assert.equal(ocBuckets[0].tokens.output, 300)
+
+    const gmBuckets = first.dailyBuckets.filter((b) => b.provider === 'gemini')
+    assert.equal(gmBuckets.length, 1)
+    assert.equal(gmBuckets[0].tokens.input, 800)
+    assert.equal(gmBuckets[0].tokens.cacheRead, 1200)
+    assert.equal(gmBuckets[0].tokens.output, 200)
+
+    const second = await scanLocalUsage({
+      storage: storage as never,
+      settings: { ...DEFAULT_SETTINGS },
+      nowMs,
+      roots
+    })
+    assert.equal(second.scanStats.opencode.filesFromCache, 4)
+    assert.equal(second.scanStats.gemini.filesFromCache, 1)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
 })
 
 test('worker updates and hides status bar item according to showStatusBar setting', async () => {
@@ -160,6 +319,8 @@ test('worker updates and hides status bar item according to showStatusBar settin
       showAntigravity: false,
       showCodex: false,
       showClaude: false,
+      showOpenCode: false,
+      showGeminiCli: false,
       includeStandaloneAntigravity: false,
       scanWsl: false,
       quotaRefreshMinutes: 0,
@@ -216,6 +377,8 @@ test('worker formats daily budget in status bar pill and escalates tone to dange
         showAntigravity: false,
         showCodex: true,
         showClaude: false,
+        showOpenCode: false,
+        showGeminiCli: false,
         includeStandaloneAntigravity: false,
         scanWsl: false,
         quotaRefreshMinutes: 0,
@@ -257,6 +420,8 @@ test('worker queues refresh on settings change without losing updated flags', as
       showAntigravity: true,
       showCodex: false,
       showClaude: true,
+      showOpenCode: false,
+      showGeminiCli: false,
       includeStandaloneAntigravity: false,
       scanWsl: false,
       quotaRefreshMinutes: 0,
